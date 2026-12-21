@@ -26,3 +26,21 @@ def test_thumbnail(make_photo, tmp_path):
     from PIL import Image
     assert out and max(Image.open(out).size) == thumbs.THUMB_SIZE
     assert thumbs.make_thumbnail(p, str(tmp_path / "thumbs")) == out
+
+
+def test_move_to_trash_reports_failures(tmp_path, monkeypatch):
+    a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    a.write_bytes(b"x")
+    b.write_bytes(b"y")
+    sent = []
+
+    def fake_trash(p):
+        if p.endswith("b.jpg"):
+            raise OSError("bloccato")
+        sent.append(p)
+        os.remove(p)
+
+    monkeypatch.setattr(library, "_send2trash", fake_trash)
+    done, failed = library.move_to_trash([str(a), str(b), str(tmp_path / "manca.jpg")])
+    assert done == [str(a)] and not a.exists() and b.exists()
+    assert [os.path.basename(p) for p, _ in failed] == ["b.jpg", "manca.jpg"]

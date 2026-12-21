@@ -25,6 +25,10 @@ QPushButton#crumb:disabled { color: #f0f0f3; font-weight: 600; }
 QToolButton#segment { background: #24262c; border: 1px solid #383b44; padding: 6px 14px; }
 QToolButton#segment:checked { background: #3d7bfd; border-color: #3d7bfd; color: white; }
 QToolButton#segment:hover:!checked { background: #2e3138; }
+QToolButton#trashBtn { background: #24262c; border: 1px solid #383b44; border-radius: 6px;
+    padding: 5px 9px; }
+QToolButton#trashBtn:hover { background: #5a2328; border-color: #c0444f; }
+QToolButton#trashBtn:disabled { background: transparent; border-color: #2c2f36; color: #555; }
 
 QLineEdit, QComboBox, QPlainTextEdit { background: #24262c; border: 1px solid #383b44; border-radius: 6px;
     padding: 5px 8px; selection-background-color: #3d7bfd; }

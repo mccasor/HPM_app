@@ -3,20 +3,43 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSettings, Qt, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFileDialog, QHBoxLayout, QInputDialog,
+from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QInputDialog,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ..core.library import DateCache, Entry, group_by_month, scan_library
+from ..core.library import DateCache, Entry, group_by_month, move_to_trash, scan_library
 from ..core.media import MONTH_NAMES
 from .grid import FolderItem, MediaGrid
 from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, open_with_default_app, reveal_in_file_manager
+
+
+def trash_icon(px: int = 36) -> QIcon:
+    """Icona del cestino disegnata a linee: chiara se attiva, spenta se non c'è selezione."""
+    icon = QIcon()
+    for mode, color in ((QIcon.Mode.Normal, "#e8e8ec"), (QIcon.Mode.Active, "#ffffff"),
+                        (QIcon.Mode.Disabled, "#4a4d55")):
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        u = px / 24
+        pen = QPen(QColor(color), 1.9 * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                   Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(QPointF(4 * u, 6.5 * u), QPointF(20 * u, 6.5 * u))            # bordo
+        p.drawRoundedRect(QRectF(9.5 * u, 3 * u, 5 * u, 3.5 * u), u, u)            # maniglia
+        p.drawRoundedRect(QRectF(6 * u, 6.5 * u, 12 * u, 14.5 * u), 2 * u, 2 * u)  # contenitore
+        for x in (10, 14):
+            p.drawLine(QPointF(x * u, 10.5 * u), QPointF(x * u, 17 * u))
+        p.end()
+        icon.addPixmap(pm, mode)
+    return icon
 
 
 class FolderIndex:
@@ -90,6 +113,7 @@ class Breadcrumb(QWidget):
 
 class LibraryPage(QWidget):
     status = Signal(str)
+    deleted = Signal(list)  # file spostati nel cestino
 
     def __init__(self, cache_dir: str, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
@@ -128,6 +152,14 @@ class LibraryPage(QWidget):
         self.zoom.setFixedWidth(130)
         self.zoom.setToolTip("Dimensione delle miniature")
         self.zoom.valueChanged.connect(self._on_zoom)
+        self.trash_btn = QToolButton()
+        self.trash_btn.setObjectName("trashBtn")
+        self.trash_btn.setIcon(trash_icon())
+        self.trash_btn.setIconSize(QSize(18, 18))
+        self.trash_btn.setToolTip("Sposta nel cestino le foto selezionate (Canc)")
+        self.trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.trash_btn.setEnabled(False)
+        self.trash_btn.clicked.connect(lambda: self.delete_selected())
         self.progress = QProgressBar()
         self.progress.setFixedWidth(180)
         self.progress.setTextVisible(False)
@@ -145,6 +177,8 @@ class LibraryPage(QWidget):
         bar.addSpacing(14)
         bar.addWidget(QLabel("🔍"))
         bar.addWidget(self.zoom)
+        bar.addSpacing(6)
+        bar.addWidget(self.trash_btn)
 
         # modalità Cartelle
         self.crumbs = Breadcrumb()
@@ -239,6 +273,10 @@ class LibraryPage(QWidget):
         g.activatedItem.connect(lambda it, g=g: self._activate(g, it))
         g.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         g.customContextMenuRequested.connect(lambda pos, g=g: self._context_menu(g, pos))
+        g.selectionModel().selectionChanged.connect(lambda *_: self._update_trash())
+        for seq in (QKeySequence(QKeySequence.StandardKey.Delete), QKeySequence("Ctrl+Backspace")):
+            QShortcut(seq, g, activated=lambda g=g: self.delete_selected(g),
+                      context=Qt.ShortcutContext.WidgetShortcut)
         return g
 
     def _grids(self):
@@ -254,6 +292,59 @@ class LibraryPage(QWidget):
             self.status.emit("Seleziona prima una o più foto")
             return
         TagDialog(self.tags, paths, self.window()).exec()
+
+    def _update_trash(self):
+        has = self.stack.currentIndex() < 4 and bool(self.current_grid().selected_entries())
+        self.trash_btn.setEnabled(has)
+
+    def delete_selected(self, grid: MediaGrid | None = None):
+        grid = grid or self.current_grid()
+        entries = grid.selected_entries()
+        if not entries:
+            self.status.emit("Seleziona prima una o più foto")
+            return
+        n = len(entries)
+        what = f"«{entries[0].name}»" if n == 1 else f"questi {n} elementi"
+        box = QMessageBox(QMessageBox.Icon.Question, "Spostare nel cestino?",
+                          f"Spostare nel cestino {what}?", parent=self.window())
+        box.setInformativeText("Potrai recuperarli dal Cestino del sistema. "
+                               "Le loro etichette e i volti riconosciuti verranno tolti da HPM.")
+        ok = box.addButton("Sposta nel cestino", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(ok)
+        box.exec()
+        if box.clickedButton() is not ok:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            done, failed = move_to_trash([e.path for e in entries])
+        finally:
+            QApplication.restoreOverrideCursor()
+        if done:
+            self._remove_entries(done)
+            self.tags.forget(done)
+            self.deleted.emit(done)
+            self.status.emit(f"{len(done)} {'elemento spostato' if len(done) == 1 else 'elementi spostati'} nel cestino")
+        if failed:
+            lines = "\n".join(f"• {os.path.basename(p)}: {err}" for p, err in failed[:10])
+            more = f"\n… e altri {len(failed) - 10}" if len(failed) > 10 else ""
+            QMessageBox.warning(self.window(), "Cestino",
+                                f"Non è stato possibile spostare {len(failed)} file:\n{lines}{more}")
+
+    def _remove_entries(self, paths: list[str]):
+        gone = set(paths)
+        self.entries = [e for e in self.entries if e.path not in gone]
+        self.index = FolderIndex(self.root, self.entries)
+        for g in (self.all_grid, self.date_grid, self.tag_grid):
+            g.model_.remove_paths(gone)
+        # cartelle: conteggi e copertine cambiano, ma la vista resta dov'era
+        bar = self.folder_grid.verticalScrollBar()
+        pos = bar.value()
+        self.folder_grid.model_.set_items(self.index.items_in(self.folder))
+        bar.setValue(pos)
+        cur = self.tree.currentItem()
+        self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
+        self._update_trash()
 
     def _on_zoom(self, v: int):
         self.settings.setValue("thumb_size", v)
@@ -321,6 +412,7 @@ class LibraryPage(QWidget):
             self.stack.setCurrentWidget(self.empty)
             return
         self.stack.setCurrentIndex(mode)
+        self._update_trash()
 
     # --- Cartelle -------------------------------------------------------
     def open_folder(self, folder: str):
@@ -331,7 +423,7 @@ class LibraryPage(QWidget):
         self.folder_grid.set_items(self.index.items_in(self.folder))
 
     # --- Per data -------------------------------------------------------
-    def _fill_tree(self):
+    def _fill_tree(self, keep=None):
         self.tree.blockSignals(True)
         self.tree.clear()
         grouped = group_by_month(self.entries)
@@ -348,12 +440,29 @@ class LibraryPage(QWidget):
             if first is None:
                 first = yi
                 yi.setExpanded(True)
-        self.tree.blockSignals(False)
         self._grouped = grouped
+        kept = self._find_tree_item(keep) if keep else None
+        if kept:  # dopo un'eliminazione: resta sullo stesso mese senza ricaricare la griglia
+            if kept.parent():
+                kept.parent().setExpanded(True)
+            self.tree.setCurrentItem(kept)
+            self.tree.blockSignals(False)
+            return
+        self.tree.blockSignals(False)
         if first:
             self.tree.setCurrentItem(first)
         else:
             self.date_grid.set_items([])
+
+    def _find_tree_item(self, data):
+        for i in range(self.tree.topLevelItemCount()):
+            yi = self.tree.topLevelItem(i)
+            if yi.data(0, Qt.ItemDataRole.UserRole) == data:
+                return yi
+            for j in range(yi.childCount()):
+                if yi.child(j).data(0, Qt.ItemDataRole.UserRole) == data:
+                    return yi.child(j)
+        return None
 
     def _on_tree(self, item, _prev):
         if not item:
@@ -485,6 +594,8 @@ class LibraryPage(QWidget):
                            lambda: self.edit_selected_tags(grid))
             menu.addSeparator()
             menu.addAction("Apri con l'app predefinita", lambda: open_with_default_app(path))
+            menu.addAction("Sposta nel cestino…  (Canc)" if n == 1 else f"Sposta {n} elementi nel cestino…  (Canc)",
+                           lambda: self.delete_selected(grid))
         else:
             menu.addAction("Apri cartella", lambda: self.open_folder(path))
         menu.addAction("Mostra nella cartella", lambda: reveal_in_file_manager(path))

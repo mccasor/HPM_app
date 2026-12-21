@@ -43,6 +43,7 @@ class MainWindow(QMainWindow):
         self.library.status.connect(self.statusBar().showMessage)
         self.organize.status.connect(self.statusBar().showMessage)
         self.organize.organized.connect(self._after_organize)
+        self.library.deleted.connect(self._after_delete)
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
@@ -83,6 +84,10 @@ class MainWindow(QMainWindow):
             self.library.load(self.library.root)
         elif not self.library.root:
             self.library.load(dest)
+
+    def _after_delete(self, paths: list[str]):
+        self.faces.store.forget(paths)
+        self.faces.changed.emit()
 
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())

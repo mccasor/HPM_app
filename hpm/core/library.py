@@ -125,3 +125,24 @@ def subfolders(folder: str) -> list[str]:
     except OSError:
         return []
     return sorted(dirs, key=lambda p: os.path.basename(p).lower())
+
+
+def _send2trash(path: str):
+    from send2trash import send2trash
+    send2trash(path)
+
+
+def move_to_trash(paths) -> tuple[list[str], list[tuple[str, str]]]:
+    """Sposta i file nel cestino del sistema (recuperabili). Restituisce (spostati, [(file, errore)])."""
+    done: list[str] = []
+    failed: list[tuple[str, str]] = []
+    for p in paths:
+        if not os.path.exists(p):
+            failed.append((p, "file non trovato"))
+            continue
+        try:
+            _send2trash(p)
+            done.append(p)
+        except Exception as e:  # permessi, file in uso, cestino non disponibile…
+            failed.append((p, str(e) or type(e).__name__))
+    return done, failed

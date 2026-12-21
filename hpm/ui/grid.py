@@ -40,12 +40,26 @@ class MediaModel(QAbstractListModel):
     def set_items(self, items):
         self.beginResetModel()
         self.items = list(items)
+        self._reindex()
+        self.endResetModel()
+
+    def _reindex(self):
         self._row_of = {}
         for i, it in enumerate(self.items):
             key = it.cover.path if isinstance(it, FolderItem) and it.cover else getattr(it, "path", None)
             if key:
                 self._row_of.setdefault(key, []).append(i)
-        self.endResetModel()
+
+    def remove_paths(self, paths: set[str]) -> int:
+        """Toglie le foto indicate senza azzerare il modello (la vista resta dov'era)."""
+        rows = [i for i, it in enumerate(self.items) if isinstance(it, Entry) and it.path in paths]
+        for i in reversed(rows):
+            self.beginRemoveRows(QModelIndex(), i, i)
+            del self.items[i]
+            self.endRemoveRows()
+        if rows:
+            self._reindex()
+        return len(rows)
 
     def entries(self) -> list[Entry]:
         return [it for it in self.items if isinstance(it, Entry)]
