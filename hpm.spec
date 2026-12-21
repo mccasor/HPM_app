@@ -1,0 +1,52 @@
+# -*- mode: python ; coding: utf-8 -*-
+# PyInstaller: su Windows produce un unico HomePhotoManager.exe, su macOS l'app
+# "Home Photo Manager.app" (che tools/build.py impacchetta nel .dmg).
+import sys
+
+from hpm import __version__
+
+APP = "Home Photo Manager"
+EXCLUDES = [
+    "tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
+    "PySide6.QtWebChannel", "PySide6.QtWebSockets", "PySide6.Qt3DCore", "PySide6.Qt3DRender",
+    "PySide6.Qt3DExtras", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs",
+    "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtDesigner", "PySide6.QtBluetooth",
+    "PySide6.QtNfc", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtSensors", "PySide6.QtSerialPort",
+    "PySide6.QtRemoteObjects", "PySide6.QtScxml", "PySide6.QtTextToSpeech", "PySide6.QtLocation",
+    "PySide6.QtPositioning", "PySide6.QtQuick3D", "PySide6.QtHelp", "PySide6.QtSpatialAudio",
+]
+
+a = Analysis(
+    ["main.py"],
+    pathex=["."],
+    datas=[("assets/icon.png", "assets")],
+    hiddenimports=["pillow_heif", "send2trash", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"],
+    excludes=EXCLUDES,
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+if sys.platform == "darwin":
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=APP, console=False,
+              icon="assets/icon.icns", upx=False)
+    coll = COLLECT(exe, a.binaries, a.datas, name=APP, upx=False)
+    app = BUNDLE(
+        coll,
+        name=f"{APP}.app",
+        icon="assets/icon.icns",
+        bundle_identifier="it.homephotomanager.hpm",
+        version=__version__,
+        info_plist={
+            "CFBundleDisplayName": APP,
+            "CFBundleShortVersionString": __version__,
+            "NSHighResolutionCapable": True,
+            "LSApplicationCategoryType": "public.app-category.photography",
+            "NSDesktopFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
+            "NSDocumentsFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
+            "NSDownloadsFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
+            "NSRemovableVolumesUsageDescription": "Per leggere le foto da dischi esterni e schede.",
+        },
+    )
+else:
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="HomePhotoManager", console=False,
+              icon="assets/icon.ico", upx=False, version=None)

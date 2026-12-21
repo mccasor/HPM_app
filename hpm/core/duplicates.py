@@ -1,0 +1,158 @@
+"""Ricerca di file identici (stesso contenuto) e di foto simili (hash percettivo)."""
+from __future__ import annotations
+
+import hashlib
+import os
+from typing import Callable, Iterable, Sequence
+
+from PIL import Image, ImageOps
+
+from .media import is_image
+
+# Soglie di distanza di Hamming sul dHash a 64 bit
+SENSITIVITY = {
+    "identiche": 0,      # solo contenuto identico al byte o immagine praticamente uguale
+    "molto simili": 4,
+    "simili": 10,
+}
+
+
+def content_hash(path: str, chunk: int = 1 << 20) -> str:
+    h = hashlib.blake2b(digest_size=20)
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(chunk)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
+
+def dhash(path: str, size: int = 8) -> int | None:
+    """Difference hash a 64 bit; None per video o file illeggibili."""
+    if not is_image(path):
+        return None
+    try:
+        with Image.open(path) as img:
+            img.draft("L", (size * 16, size * 16))  # decodifica JPEG ridotta: molto più veloce
+            img = ImageOps.exif_transpose(img).convert("L").resize((size + 1, size), Image.LANCZOS)
+            px = img.load()
+    except Exception:
+        return None
+    value = 0
+    for y in range(size):
+        for x in range(size):
+            value = (value << 1) | (1 if px[x, y] > px[x + 1, y] else 0)
+    return value
+
+
+def hamming(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+class _BKTree:
+    """Albero BK per trovare velocemente gli hash entro una certa distanza."""
+
+    def __init__(self):
+        self.root = None  # (hash, [indici], {distanza: nodo})
+
+    def add(self, h: int, idx: int):
+        if self.root is None:
+            self.root = (h, [idx], {})
+            return
+        node = self.root
+        while True:
+            d = hamming(h, node[0])
+            if d == 0:
+                node[1].append(idx)
+                return
+            child = node[2].get(d)
+            if child is None:
+                node[2][d] = (h, [idx], {})
+                return
+            node = child
+
+    def query(self, h: int, radius: int) -> list[int]:
+        out, stack = [], [self.root] if self.root else []
+        while stack:
+            node = stack.pop()
+            d = hamming(h, node[0])
+            if d <= radius:
+                out.extend(node[1])
+            for dist, child in node[2].items():
+                if d - radius <= dist <= d + radius:
+                    stack.append(child)
+        return out
+
+
+class _UnionFind:
+    def __init__(self, n: int):
+        self.parent = list(range(n))
+
+    def find(self, i: int) -> int:
+        while self.parent[i] != i:
+            self.parent[i] = self.parent[self.parent[i]]
+            i = self.parent[i]
+        return i
+
+    def union(self, a: int, b: int):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[max(ra, rb)] = min(ra, rb)
+
+
+def group_similar(
+    paths: Sequence[str],
+    threshold: int,
+    progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    hashes: dict[str, tuple[str, int | None]] | None = None,
+) -> list[list[int]]:
+    """Restituisce gruppi (liste di indici in `paths`, almeno 2) di file identici o simili.
+
+    Due file sono nello stesso gruppo se hanno lo stesso contenuto o se il loro dHash
+    differisce al più di `threshold` bit. `hashes` può contenere valori già calcolati
+    (percorso -> (content_hash, dhash)) e viene riempito con quelli nuovi.
+    """
+    n = len(paths)
+    uf = _UnionFind(n)
+    by_content: dict[tuple[int, str], int] = {}
+    tree = _BKTree()
+    hashes = hashes if hashes is not None else {}
+
+    for i, p in enumerate(paths):
+        if cancelled and cancelled():
+            return []
+        if p in hashes:
+            ch, dh = hashes[p]
+        else:
+            try:
+                ch = content_hash(p)
+            except OSError:
+                ch = None
+            dh = dhash(p)
+            hashes[p] = (ch, dh)
+        if ch is not None:
+            key = (os.path.getsize(p), ch)
+            if key in by_content:
+                uf.union(by_content[key], i)
+            else:
+                by_content[key] = i
+        if dh is not None:
+            radius = threshold
+            for j in tree.query(dh, radius):
+                uf.union(i, j)
+            tree.add(dh, i)
+        if progress:
+            progress(i + 1, n)
+
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(uf.find(i), []).append(i)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def best_index(infos: Iterable[tuple[int, int, int]]) -> int:
+    """Indice dell'elemento migliore dati (pixel, byte, -ordine): risoluzione, poi peso."""
+    infos = list(infos)
+    return max(range(len(infos)), key=lambda i: infos[i])

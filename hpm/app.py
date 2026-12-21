@@ -1,0 +1,99 @@
+"""Home Photo Manager (HPM): organizza e sfoglia le tue foto in locale."""
+from __future__ import annotations
+
+import os
+import sys
+
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+                               QStackedWidget, QWidget)
+
+from . import __version__
+from .ui.library_page import LibraryPage
+from .ui.organize_page import OrganizePage
+from .ui.style import STYLE
+
+APP_NAME = "Home Photo Manager"
+
+
+def resource_path(name: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, "assets", name)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.settings = QSettings()
+        cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+        os.makedirs(cache_dir, exist_ok=True)
+
+        self.library = LibraryPage(cache_dir, self.settings)
+        self.organize = OrganizePage(self.library.provider, self.settings)
+        self.library.status.connect(self.statusBar().showMessage)
+        self.organize.status.connect(self.statusBar().showMessage)
+        self.organize.organized.connect(self._after_organize)
+
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setFixedWidth(190)
+        self.nav.setIconSize(QSize(20, 20))
+        for text in ("🖼   Libreria", "🗂   Organizza"):
+            QListWidgetItem(text, self.nav)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.library)
+        self.pages.addWidget(self.organize)
+        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
+
+        central = QWidget()
+        lay = QHBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.nav)
+        lay.addWidget(self.pages, 1)
+        self.setCentralWidget(central)
+        self.statusBar().showMessage(f"{APP_NAME} {__version__}")
+
+        geo = self.settings.value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        else:
+            self.resize(1280, 820)
+
+        root = self.settings.value("library_root", "")
+        if root and os.path.isdir(root):
+            self.nav.setCurrentRow(0)
+            self.library.load(root)
+        else:
+            self.nav.setCurrentRow(1 if not root else 0)
+
+    def _after_organize(self, dest: str):
+        if self.library.root and os.path.normcase(dest).startswith(os.path.normcase(self.library.root)):
+            self.library.load(self.library.root)
+        elif not self.library.root:
+            self.library.load(dest)
+
+    def closeEvent(self, e):
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.library.shutdown()
+        super().closeEvent(e)
+
+
+def main() -> int:
+    # i log di FFmpeg (miniature dei video) non servono all'utente
+    os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia*=false")
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    app.setOrganizationName(APP_NAME)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    icon = resource_path("icon.png")
+    if os.path.exists(icon):
+        app.setWindowIcon(QIcon(icon))
+    w = MainWindow()
+    w.show()
+    return app.exec()

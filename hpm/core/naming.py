@@ -1,0 +1,92 @@
+"""Modelli di nome per cartelle e file: {anno}, {mese}, {mese_nome}, {giorno}, {ora}, {minuto},
+{secondo}, {nome} (nome originale) e {n} (contatore per evitare i doppioni)."""
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime
+
+from .media import MONTH_NAMES
+
+TOKENS = {
+    "anno": "anno a 4 cifre (2024)",
+    "mese": "mese a 2 cifre (03)",
+    "mese_nome": "nome del mese (Marzo)",
+    "giorno": "giorno a 2 cifre (09)",
+    "ora": "ora (14)",
+    "minuto": "minuti (05)",
+    "secondo": "secondi (59)",
+    "nome": "nome originale del file",
+    "n": "numero progressivo",
+}
+
+DEFAULT_FOLDER_TEMPLATE = "{anno}/{mese_nome}"
+DEFAULT_NAME_TEMPLATE = "{mese_nome}_{anno}"
+
+_TOKEN_RE = re.compile(r"\{(\w+)\}")
+_BAD_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+
+
+class TemplateError(ValueError):
+    pass
+
+
+def validate(template: str, allow_slash: bool) -> None:
+    if not template.strip():
+        raise TemplateError("Il modello non può essere vuoto")
+    for tok in _TOKEN_RE.findall(template):
+        if tok not in TOKENS:
+            raise TemplateError(f"Segnaposto sconosciuto: {{{tok}}}")
+    if allow_slash and "{n}" in template:
+        raise TemplateError("{n} si può usare solo nel nome del file")
+    if not allow_slash and ("/" in template or "\\" in template):
+        raise TemplateError("Il nome del file non può contenere / o \\")
+
+
+def _values(dt: datetime, original: str, n: int | None) -> dict[str, str]:
+    return {
+        "anno": f"{dt.year:04d}",
+        "mese": f"{dt.month:02d}",
+        "mese_nome": MONTH_NAMES[dt.month],
+        "giorno": f"{dt.day:02d}",
+        "ora": f"{dt.hour:02d}",
+        "minuto": f"{dt.minute:02d}",
+        "secondo": f"{dt.second:02d}",
+        "nome": os.path.splitext(os.path.basename(original))[0],
+        "n": "" if n is None else str(n),
+    }
+
+
+def _clean_part(part: str) -> str:
+    part = _BAD_CHARS.sub("_", part).strip().rstrip(".")
+    return part or "_"
+
+
+def render(template: str, dt: datetime, original: str = "", n: int | None = None) -> str:
+    vals = _values(dt, original, n)
+    return _TOKEN_RE.sub(lambda m: vals.get(m.group(1), m.group(0)), template)
+
+
+def folder_for(template: str, dt: datetime, original: str = "") -> str:
+    """Percorso relativo della cartella (con / come separatore)."""
+    if not template.strip():
+        return ""
+    parts = render(template, dt, original, None).replace("\\", "/").split("/")
+    return "/".join(_clean_part(p) for p in parts if p.strip())
+
+
+def file_name(template: str, dt: datetime, original: str, n: int | None) -> str:
+    """Nome del file con estensione minuscola. Se il modello non usa {n}, il contatore
+    viene aggiunto in coda come _1, _2, ... solo quando serve."""
+    ext = os.path.splitext(original)[1].lower()
+    if "{n}" in template:
+        base = render(template, dt, original, n if n is not None else 1)
+    else:
+        base = render(template, dt, original, None)
+        if n is not None:
+            base = f"{base}_{n}"
+    return _clean_part(base) + ext
+
+
+def uses_counter(template: str) -> bool:
+    return "{n}" in template
