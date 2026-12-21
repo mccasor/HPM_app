@@ -21,11 +21,20 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 - Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. C'è anche "Mostra nella cartella".
 - Le miniature e le date vengono salvate in cache, quindi le aperture successive sono immediate.
 
+**Persone (riconoscimento dei volti)**
+- *Analizza la libreria* cerca i volti nelle foto, solo in quelle nuove o modificate. Se in Organizza attivi *Riconosci i volti*, l'analisi parte prima di organizzare.
+- I volti delle persone già note vengono associati da soli e la foto riceve l'etichetta della persona.
+- I volti nuovi finiscono in **Da identificare**, raggruppati per somiglianza. Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
+- Se il nome esiste già, puoi unire i volti a quella persona oppure crearne una nuova con lo stesso nome, etichettata `nome_1`, `nome_2`…
+- Dalla scheda di una persona puoi rinominarla, unirla a un'altra, eliminarla, togliere o spostare volti sbagliati e scegliere la copertina.
+- **Privacy**: tutto avviene sul computer. I modelli OpenCV (YuNet per trovare i volti, SFace per riconoscerli) sono inclusi nell'app e non usano la rete. Volti e impronte restano in un database locale nei dati dell'app; *Cancella dati dei volti…* li elimina tutti.
+
 ## Sviluppo
 
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements-dev.txt   # macOS: .venv/bin/pip
+python tools/fetch_models.py   # modelli dei volti (una volta sola, ~39 MB)
 python main.py
 python -m pytest -q
 ```

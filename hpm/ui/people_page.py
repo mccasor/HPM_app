@@ -1,0 +1,594 @@
+"""Sezione Persone: volti riconosciuti, volti da identificare, nomi e correzioni."""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+                               QMessageBox, QProgressBar, QPushButton, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from ..core import faces as fc
+from .tags_ui import Tags
+from .tasks import Task
+
+
+class FaceService(QObject):
+    """Volti + etichette: ogni modifica alle persone aggiorna le etichette delle foto."""
+
+    changed = Signal()
+
+    def __init__(self, data_dir: str, tags: Tags, settings: QSettings, parent=None):
+        super().__init__(parent)
+        self.tags = tags
+        self.settings = settings
+        self.store = fc.FaceStore(os.path.join(data_dir, "faces.sqlite"), os.path.join(data_dir, "faces"))
+
+    @property
+    def threshold(self) -> float:
+        return float(self.settings.value("faces/threshold", fc.DEFAULT_THRESHOLD))
+
+    def available(self) -> bool:
+        return fc.models_available()
+
+    def _drop_labels(self, lost):
+        by_label: dict[str, list[str]] = {}
+        for key, label in lost:
+            by_label.setdefault(label, []).append(key)
+        for label, keys in by_label.items():
+            self.tags.remove(keys, label)
+
+    def apply_matches(self, matched: list[tuple[str, int]]):
+        by_person: dict[int, list[str]] = {}
+        for key, pid in matched:
+            by_person.setdefault(pid, []).append(key)
+        for pid, keys in by_person.items():
+            p = self.store.person(pid)
+            if p:
+                self.tags.add(keys, p.label)
+        self.changed.emit()
+
+    def assign(self, face_ids, pid: int):
+        keys = self.store.assign(list(face_ids), pid)
+        self.tags.add(keys, self.store.person(pid).label)
+        self.changed.emit()
+
+    def assign_new(self, face_ids, name: str) -> fc.Person:
+        p = self.store.create_person(name)
+        self.assign(face_ids, p.id)
+        return p
+
+    def unassign(self, face_ids):
+        self._drop_labels(self.store.unassign(list(face_ids)))
+        self.changed.emit()
+
+    def ignore(self, face_ids):
+        self._drop_labels(self.store.ignore(list(face_ids)))
+        self.changed.emit()
+
+    def move(self, face_ids, pid: int):
+        self._drop_labels(self.store.unassign(list(face_ids)))
+        self.assign(face_ids, pid)
+
+    def rename(self, pid: int, name: str):
+        old, new = self.store.rename_person(pid, name)
+        if old != new:
+            self.tags.rename(old, new)
+        self.changed.emit()
+
+    def merge(self, src: int, dst: int):
+        a, b = self.store.person(src).label, self.store.person(dst).label
+        self.store.merge_persons(src, dst)
+        self.tags.rename(a, b)
+        self.changed.emit()
+
+    def delete_person(self, pid: int):
+        label = self.store.delete_person(pid)
+        self.tags.delete(label)
+        self.changed.emit()
+
+    def clear_all(self):
+        for label in self.store.clear_all():
+            self.tags.delete(label)
+        self.changed.emit()
+
+    def analyze_task(self, paths) -> Task:
+        paths = list(paths)
+        threshold = self.threshold
+
+        def work(task):
+            engine = fc.FaceEngine()  # creato nel thread di lavoro
+            return fc.analyze_paths(engine, self.store, paths, threshold,
+                                    progress=lambda d, t: task.report("Riconoscimento dei volti", d, t),
+                                    cancelled=task.is_cancelled)
+        return Task(work)
+
+    def close(self):
+        self.store.close()
+
+
+def face_icon(store: fc.FaceStore, face_id: int | None, size: int = 120) -> QIcon:
+    pm = QPixmap(store.crop_path(face_id)) if face_id else QPixmap()
+    if pm.isNull():
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.darkGray)
+    return QIcon(pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                           Qt.TransformationMode.SmoothTransformation).copy(0, 0, size, size))
+
+
+def face_list(size: int = 120, checkable: bool = False) -> QListWidget:
+    lw = QListWidget()
+    lw.setObjectName("faceList")
+    lw.setViewMode(QListView.ViewMode.IconMode)
+    lw.setIconSize(QSize(size, size))
+    lw.setGridSize(QSize(size + 26, size + (44 if not checkable else 30)))
+    lw.setResizeMode(QListView.ResizeMode.Adjust)
+    lw.setMovement(QListView.Movement.Static)
+    lw.setUniformItemSizes(True)
+    lw.setWordWrap(True)
+    lw.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    return lw
+
+
+def open_photo_of_face(store: fc.FaceStore, face_ids: list[int], current: int, provider, tags, parent):
+    from ..core.library import Entry
+    from ..core.media import media_date
+    from .viewer import Viewer
+    entries, idx = [], 0
+    seen = set()
+    for fid in face_ids:
+        f = store.face(fid)
+        if not f or f.key in seen or not os.path.exists(f.key):
+            continue
+        seen.add(f.key)
+        if fid == current:
+            idx = len(entries)
+        entries.append(Entry(f.key, media_date(f.key), os.path.getmtime(f.key)))
+    if entries:
+        Viewer(entries, idx, provider, parent, tags=tags).exec()
+
+
+class ChoosePersonDialog(QDialog):
+    """Il nome esiste già: unire a una persona esistente o crearne una nuova (nome_1, nome_2…)."""
+
+    def __init__(self, service: FaceService, name: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Nome già presente")
+        self.choice: int | None = None   # id persona con cui unire
+        self.create_new = False
+        store = service.store
+        existing = store.persons_named(name)
+        lay = QVBoxLayout(self)
+        intro = QLabel(f"Esiste già {'una persona' if len(existing) == 1 else str(len(existing)) + ' persone'} "
+                       f"chiamata «{name}». Vuoi unire questi volti oppure creare una nuova persona con lo "
+                       f"stesso nome?")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        for p in existing:
+            b = QPushButton(f"  Unisci a «{p.label}»  ·  {p.photos} foto")
+            b.setIcon(face_icon(store, p.cover, 56))
+            b.setIconSize(QSize(56, 56))
+            b.setObjectName("choice")
+            b.clicked.connect(lambda _=False, pid=p.id: self._pick(pid))
+            lay.addWidget(b)
+        new_b = QPushButton(f"  Crea una nuova persona «{store.next_label(name)}»")
+        new_b.setObjectName("choice")
+        new_b.clicked.connect(self._new)
+        lay.addWidget(new_b)
+        cancel = QPushButton("Annulla")
+        cancel.clicked.connect(self.reject)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(cancel)
+        lay.addLayout(row)
+
+    def _pick(self, pid):
+        self.choice = pid
+        self.accept()
+
+    def _new(self):
+        self.create_new = True
+        self.accept()
+
+
+def ask_and_assign(service: FaceService, face_ids: list[int], name: str, parent) -> bool:
+    """Assegna i volti a `name` chiedendo cosa fare se il nome esiste già."""
+    name = " ".join(name.split())
+    if not name or not face_ids:
+        return False
+    if not service.store.persons_named(name):
+        service.assign_new(face_ids, name)
+        return True
+    dlg = ChoosePersonDialog(service, name, parent)
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return False
+    if dlg.create_new:
+        service.assign_new(face_ids, name)
+    else:
+        service.assign(face_ids, dlg.choice)
+    return True
+
+
+def name_completer(service: FaceService, parent) -> QCompleter:
+    names = sorted({p.name for p in service.store.persons()}, key=str.casefold)
+    c = QCompleter(QStringListModel(names, parent), parent)
+    c.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    c.setFilterMode(Qt.MatchFlag.MatchContains)
+    return c
+
+
+class NameFacesDialog(QDialog):
+    """Gruppo di volti sconosciuti: dare un nome o ignorare (si possono togliere quelli sbagliati)."""
+
+    def __init__(self, service: FaceService, face_ids: list[int], provider, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Chi è?")
+        self.resize(820, 600)
+        self.service, self.provider = service, provider
+        self.face_ids = face_ids
+        store = service.store
+        head = QLabel(f"<b>{len(face_ids)} volti</b> che sembrano della stessa persona. Togli la spunta a "
+                      "quelli che non c'entrano, poi scrivi il nome oppure ignorali. Doppio clic per vedere la foto.")
+        head.setWordWrap(True)
+        self.list = face_list(110, checkable=True)
+        for fid in face_ids:
+            it = QListWidgetItem(face_icon(store, fid, 110), "")
+            it.setData(Qt.ItemDataRole.UserRole, fid)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked)
+            self.list.addItem(it)
+        self.list.itemDoubleClicked.connect(
+            lambda it: open_photo_of_face(store, self.face_ids, it.data(Qt.ItemDataRole.UserRole),
+                                          provider, service.tags, self))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Nome della persona")
+        self.name.setCompleter(name_completer(service, self))
+        self.name.returnPressed.connect(self._assign)
+        assign = QPushButton("Assegna il nome")
+        assign.setObjectName("primary")
+        assign.clicked.connect(self._assign)
+        ignore = QPushButton("Ignora questi volti")
+        ignore.setToolTip("Non verranno più proposti (es. sconosciuti sullo sfondo)")
+        ignore.clicked.connect(self._ignore)
+        cancel = QPushButton("Chiudi")
+        cancel.clicked.connect(self.reject)
+        row = QHBoxLayout()
+        row.addWidget(self.name, 1)
+        row.addWidget(assign)
+        bottom = QHBoxLayout()
+        bottom.addWidget(ignore)
+        bottom.addStretch(1)
+        bottom.addWidget(cancel)
+        lay = QVBoxLayout(self)
+        lay.addWidget(head)
+        lay.addWidget(self.list, 1)
+        lay.addLayout(row)
+        lay.addLayout(bottom)
+        self.name.setFocus()
+
+    def checked(self) -> list[int]:
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _assign(self):
+        ids = self.checked()
+        if not ids:
+            QMessageBox.information(self, "Persone", "Nessun volto selezionato.")
+            return
+        if ask_and_assign(self.service, ids, self.name.text(), self):
+            self.accept()
+
+    def _ignore(self):
+        ids = self.checked()
+        if ids:
+            self.service.ignore(ids)
+            self.accept()
+
+
+class PersonDialog(QDialog):
+    """Una persona: i suoi volti, rinomina, unione, correzioni."""
+
+    def __init__(self, service: FaceService, pid: int, provider, parent=None):
+        super().__init__(parent)
+        self.service, self.pid, self.provider = service, pid, provider
+        self.resize(900, 640)
+        self.header = QLabel()
+        self.header.setObjectName("pageTitle")
+        self.sub = QLabel()
+        self.sub.setObjectName("hint")
+        self.list = face_list(110)
+        self.list.itemDoubleClicked.connect(
+            lambda it: open_photo_of_face(service.store, self._all_ids(), it.data(Qt.ItemDataRole.UserRole),
+                                          provider, service.tags, self))
+        top = QHBoxLayout()
+        for text, fn in (("Rinomina…", self._rename), ("Unisci a…", self._merge), ("Elimina persona…", self._delete)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            top.addWidget(b)
+        top.addStretch(1)
+        actions = QHBoxLayout()
+        sel_t = QLabel("Volti selezionati:")
+        sel_t.setObjectName("hint")
+        actions.addWidget(sel_t)
+        for text, fn, tip in (("Non è questa persona", self._unassign, "Il volto torna tra quelli da identificare"),
+                              ("Sposta a…", self._move, "Assegna il volto a un'altra persona"),
+                              ("Ignora", self._ignore, "Il volto non verrà più proposto"),
+                              ("Usa come copertina", self._cover, "")):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            actions.addWidget(b)
+        actions.addStretch(1)
+        close = QPushButton("Chiudi")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        actions.addWidget(close)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.header)
+        lay.addWidget(self.sub)
+        lay.addLayout(top)
+        lay.addWidget(self.list, 1)
+        lay.addLayout(actions)
+        self.refresh()
+
+    def _all_ids(self):
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())]
+
+    def refresh(self):
+        p = self.service.store.person(self.pid)
+        if p is None:
+            self.accept()
+            return
+        self.setWindowTitle(p.label)
+        self.header.setText(p.label)
+        self.sub.setText(f"{p.photos} foto · {p.faces} volti · etichetta «{p.label}»")
+        self.list.clear()
+        for f in self.service.store.faces_of(self.pid):
+            it = QListWidgetItem(face_icon(self.service.store, f.id, 110), "")
+            it.setData(Qt.ItemDataRole.UserRole, f.id)
+            self.list.addItem(it)
+
+    def _selected(self) -> list[int]:
+        ids = [i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()]
+        if not ids:
+            QMessageBox.information(self, "Persone", "Seleziona prima uno o più volti.")
+        return ids
+
+    def _pick_other(self, title: str) -> int | None:
+        others = [p for p in self.service.store.persons() if p.id != self.pid]
+        if not others:
+            QMessageBox.information(self, "Persone", "Non ci sono altre persone.")
+            return None
+        labels = [f"{p.label}  ({p.photos} foto)" for p in others]
+        choice, ok = QInputDialog.getItem(self, title, "Persona:", labels, 0, False)
+        return others[labels.index(choice)].id if ok else None
+
+    def _rename(self):
+        p = self.service.store.person(self.pid)
+        name, ok = QInputDialog.getText(self, "Rinomina", "Nuovo nome:", text=p.name)
+        name = " ".join(name.split())
+        if not ok or not name or name == p.name:
+            return
+        same = [q for q in self.service.store.persons_named(name) if q.id != self.pid]
+        if same:
+            dlg = ChoosePersonDialog(self.service, name, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            if not dlg.create_new:
+                self.service.merge(self.pid, dlg.choice)
+                self.pid = dlg.choice
+                self.refresh()
+                return
+        self.service.rename(self.pid, name)
+        self.refresh()
+
+    def _merge(self):
+        dst = self._pick_other("Unisci a")
+        if dst is not None:
+            self.service.merge(self.pid, dst)
+            self.pid = dst
+            self.refresh()
+
+    def _delete(self):
+        p = self.service.store.person(self.pid)
+        if QMessageBox.question(self, "Eliminare la persona?",
+                                f"Eliminare «{p.label}»? I suoi {p.faces} volti tornano da identificare e "
+                                f"l'etichetta viene tolta dalle foto.\nLe foto non vengono toccate.") \
+                == QMessageBox.StandardButton.Yes:
+            self.service.delete_person(self.pid)
+            self.accept()
+
+    def _unassign(self):
+        ids = self._selected()
+        if ids:
+            self.service.unassign(ids)
+            self.refresh()
+
+    def _move(self):
+        ids = self._selected()
+        if ids:
+            dst = self._pick_other("Sposta a")
+            if dst is not None:
+                self.service.move(ids, dst)
+                self.refresh()
+
+    def _ignore(self):
+        ids = self._selected()
+        if ids:
+            self.service.ignore(ids)
+            self.refresh()
+
+    def _cover(self):
+        ids = self._selected()
+        if ids:
+            self.service.store.set_cover(self.pid, ids[0])
+            self.service.changed.emit()
+
+
+class PeoplePage(QWidget):
+    status = Signal(str)
+
+    def __init__(self, service: FaceService, library, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.library = library
+        self.task: Task | None = None
+
+        title = QLabel("Persone")
+        title.setObjectName("pageTitle")
+        self.stats = QLabel()
+        self.stats.setObjectName("hint")
+        self.analyze_btn = QPushButton("Analizza la libreria")
+        self.analyze_btn.setObjectName("primary")
+        self.analyze_btn.setToolTip("Cerca i volti nelle foto della Libreria (solo quelle nuove o modificate)")
+        self.analyze_btn.clicked.connect(self.analyze_library)
+        self.cancel_btn = QPushButton("Interrompi")
+        self.cancel_btn.clicked.connect(lambda: self.task and self.task.cancel())
+        self.cancel_btn.hide()
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(200)
+        self.progress.hide()
+        self.threshold = QComboBox()
+        for name, value in fc.THRESHOLDS.items():
+            self.threshold.addItem(f"Somiglianza: {name}", value)
+        cur = service.threshold
+        self.threshold.setCurrentIndex(min(range(self.threshold.count()),
+                                           key=lambda i: abs(self.threshold.itemData(i) - cur)))
+        self.threshold.setToolTip("Quanto devono somigliarsi due volti per essere considerati la stessa persona")
+        self.threshold.currentIndexChanged.connect(self._on_threshold)
+        clear = QPushButton("Cancella dati dei volti…")
+        clear.clicked.connect(self.clear_all)
+
+        bar = QHBoxLayout()
+        bar.addWidget(self.analyze_btn)
+        bar.addWidget(self.cancel_btn)
+        bar.addWidget(self.progress)
+        bar.addStretch(1)
+        bar.addWidget(self.threshold)
+        bar.addWidget(clear)
+
+        self.tabs = QButtonGroup(self)
+        seg = QHBoxLayout()
+        seg.setSpacing(0)
+        self.tab_btns = []
+        for i, text in enumerate(("Persone", "Da identificare")):
+            b = QToolButton()
+            b.setText(text)
+            b.setCheckable(True)
+            b.setObjectName("segment")
+            self.tabs.addButton(b, i)
+            seg.addWidget(b)
+            self.tab_btns.append(b)
+        seg.addStretch(1)
+        self.tab_btns[0].setChecked(True)
+
+        self.people = face_list(130)
+        self.people.itemActivated.connect(self._open_person)
+        self.people.itemDoubleClicked.connect(self._open_person)
+        self.unknown = face_list(130)
+        self.unknown.itemActivated.connect(self._open_group)
+        self.unknown.itemDoubleClicked.connect(self._open_group)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.people)
+        self.stack.addWidget(self.unknown)
+        self.tabs.idClicked.connect(self.stack.setCurrentIndex)
+
+        self.missing = QLabel("I modelli per il riconoscimento dei volti non sono disponibili in questa installazione.")
+        self.missing.setObjectName("warn")
+        self.missing.setVisible(not service.available())
+        privacy = QLabel("Tutto avviene sul tuo computer: nessuna foto o dato viene inviato in rete. "
+                         "Doppio clic su una persona per vederne i volti, su un gruppo per dargli un nome.")
+        privacy.setObjectName("hint")
+        privacy.setWordWrap(True)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 18, 24, 12)
+        lay.addWidget(title)
+        lay.addWidget(self.stats)
+        lay.addWidget(self.missing)
+        lay.addLayout(bar)
+        lay.addLayout(seg)
+        lay.addWidget(self.stack, 1)
+        lay.addWidget(privacy)
+        self.analyze_btn.setEnabled(service.available())
+        service.changed.connect(self.refresh)
+        self._groups: list[list[int]] = []
+        self.refresh()
+
+    def _on_threshold(self):
+        self.service.settings.setValue("faces/threshold", self.threshold.currentData())
+        self.refresh()
+
+    def refresh(self):
+        store = self.service.store
+        scanned, total, unknown = store.stats()
+        persons = store.persons()
+        self.stats.setText(f"{scanned} foto analizzate · {total} volti · {len(persons)} persone · "
+                           f"{unknown} volti da identificare")
+        self.people.clear()
+        for p in persons:
+            it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{p.photos} foto")
+            it.setData(Qt.ItemDataRole.UserRole, p.id)
+            self.people.addItem(it)
+        self._groups = store.unknown_groups(self.service.threshold)
+        self.unknown.clear()
+        for i, g in enumerate(self._groups[:500]):
+            it = QListWidgetItem(face_icon(store, g[0], 130), f"{len(g)} volt{'o' if len(g) == 1 else 'i'}")
+            it.setData(Qt.ItemDataRole.UserRole, i)
+            self.unknown.addItem(it)
+        self.tab_btns[0].setText(f"Persone ({len(persons)})")
+        self.tab_btns[1].setText(f"Da identificare ({len(self._groups)})")
+
+    def _open_person(self, item):
+        PersonDialog(self.service, item.data(Qt.ItemDataRole.UserRole), self.library.provider, self.window()).exec()
+
+    def _open_group(self, item):
+        g = self._groups[item.data(Qt.ItemDataRole.UserRole)]
+        NameFacesDialog(self.service, g, self.library.provider, self.window()).exec()
+
+    def run_analysis(self, paths, on_done=None):
+        if self.task:
+            return
+        task = self.service.analyze_task(paths)
+        self.analyze_btn.setEnabled(False)
+        self.cancel_btn.show()
+        self.progress.show()
+        self.progress.setRange(0, 0)
+
+        def progress(_phase, d, t):
+            self.progress.setRange(0, max(1, t))
+            self.progress.setValue(d)
+            self.status.emit(f"Riconoscimento dei volti… {d}/{t}")
+
+        def finish(matched):
+            self.task = None
+            self.analyze_btn.setEnabled(True)
+            self.cancel_btn.hide()
+            self.progress.hide()
+            self.service.apply_matches(matched or [])
+            self.status.emit(f"Analisi dei volti completata: {len(matched or [])} volti riconosciuti")
+            if on_done:
+                on_done()
+
+        task.progress.connect(progress)
+        task.finished.connect(finish)
+        task.failed.connect(lambda msg: (finish([]), QMessageBox.critical(self, "Persone", msg)))
+        task.always_finish = True  # interrotta: si tengono i risultati parziali
+        self.task = task.start()
+
+    def analyze_library(self):
+        if not self.library.entries:
+            QMessageBox.information(self, "Persone", "Apri prima una cartella nella Libreria.")
+            return
+        self.run_analysis([e.path for e in self.library.entries])
+
+    def clear_all(self):
+        if QMessageBox.question(
+                self, "Cancellare i dati dei volti?",
+                "Verranno cancellati tutti i volti trovati, le loro impronte, le persone e le etichette "
+                "delle persone sulle foto.\nLe foto non vengono toccate. L'operazione non si può annullare.") \
+                == QMessageBox.StandardButton.Yes:
+            self.service.clear_all()
+            self.status.emit("Dati dei volti cancellati")

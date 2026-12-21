@@ -54,10 +54,11 @@ class OrganizePage(QWidget):
     status = Signal(str)
     organized = Signal(str)  # cartella di destinazione, a lavoro finito
 
-    def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, parent=None):
+    def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, faces=None, parent=None):
         super().__init__(parent)
         self.provider = provider
         self.tags = tags
+        self.faces = faces
         self.settings = settings
         self.task: Task | None = None
         self.analysis: organizer.Analysis | None = None
@@ -131,6 +132,9 @@ class OrganizePage(QWidget):
         for text, _ in SENSITIVITY_LABELS:
             self.sensitivity.addItem(text)
         self.compare_dest = QCheckBox("Confronta anche con le foto già presenti nella destinazione")
+        self.find_faces = QCheckBox("Riconosci i volti: le persone note diventano etichette, quelle nuove "
+                                    "compaiono in Persone da identificare")
+        self.find_faces.setEnabled(bool(faces and faces.available()))
         self.rejected_action = QComboBox()
         self.rejected_action.addItems(["Lasciali dove sono (non vengono toccati)", "Spostali nel Cestino"])
         actions = QGroupBox("3 · Operazione e doppioni")
@@ -140,6 +144,7 @@ class OrganizePage(QWidget):
         row.addWidget(self.copy_rb)
         row.addStretch(1)
         al.addRow("Operazione", row)
+        al.addRow("", self.find_faces)
         al.addRow("", self.find_dups)
         al.addRow("Somiglianza", self.sensitivity)
         al.addRow("", self.compare_dest)
@@ -212,6 +217,7 @@ class OrganizePage(QWidget):
         self.compare_dest.setChecked(s.value("org/compare_dest", True, type=bool))
         self.rejected_action.setCurrentIndex(int(s.value("org/rejected", 0)))
         self.untagged.setText(s.value("org/untagged", "Senza etichetta"))
+        self.find_faces.setChecked(s.value("org/faces", False, type=bool) and self.find_faces.isEnabled())
 
     def _save_settings(self):
         s = self.settings
@@ -226,6 +232,7 @@ class OrganizePage(QWidget):
         s.setValue("org/compare_dest", self.compare_dest.isChecked())
         s.setValue("org/rejected", self.rejected_action.currentIndex())
         s.setValue("org/untagged", self.untagged.text())
+        s.setValue("org/faces", self.find_faces.isChecked())
 
     def _sync_enabled(self):
         on = self.find_dups.isChecked()
@@ -335,6 +342,21 @@ class OrganizePage(QWidget):
             rejected = dlg.rejected_paths()
         rejected_set = set(rejected)
         to_import = [it for it in an.items if it.path not in rejected_set]
+        if self.find_faces.isChecked() and self.faces:
+            # prima i volti: le persone riconosciute diventano etichette usabili da {etichetta}
+            self._busy(True)
+            self.phase.setText("Riconoscimento dei volti…")
+            self.task = self.faces.analyze_task([it.path for it in to_import])
+            self.task.always_finish = True
+            self.task.progress.connect(self._on_progress)
+            self.task.finished.connect(lambda matched: (self._busy(False), self.faces.apply_matches(matched),
+                                                        self._continue(opts, to_import, rejected)))
+            self.task.failed.connect(self._failed)
+            self.task.start()
+            return
+        self._continue(opts, to_import, rejected)
+
+    def _continue(self, opts: organizer.Options, to_import, rejected: list[str]):
         if self._uses_tag():
             untagged = sum(1 for it in to_import if not self.tags.tags_of(it.path))
             if untagged:
@@ -418,10 +440,18 @@ class OrganizePage(QWidget):
         if pairs:
             self.tags.copy_tags(pairs)
         gone = {src for src, _ in pairs if not os.path.exists(src)}
+        if self.faces:  # anche i volti seguono i file
+            self.faces.store.move_keys([(s, t) for s, t in pairs if s in gone])
+            self.faces.store.copy_keys([(s, t) for s, t in pairs if s not in gone])
         if opts.trash_rejected:
-            gone |= {p for p in res.rejected if not os.path.exists(p)}
+            trashed = {p for p in res.rejected if not os.path.exists(p)}
+            gone |= trashed
+            if self.faces:
+                self.faces.store.forget(trashed)
         if gone:
             self.tags.forget(gone)
+        if self.faces:
+            self.faces.changed.emit()
 
     def _done(self, opts: organizer.Options, res: organizer.Result):
         self._busy(False)

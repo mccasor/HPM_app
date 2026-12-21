@@ -96,6 +96,13 @@ QPushButton#suggestion { background: #24262c; border: 1px solid #3d4049; border-
     color: #cfd3dc; }
 QPushButton#suggestion:hover { border-color: #806a2e; color: #ffe3a3; }
 
+#faceList { background: transparent; border: none; outline: 0; }
+#faceList::item { border-radius: 10px; padding: 6px; color: #dfe2ea; }
+#faceList::item:selected { background: #2a3550; }
+#faceList::item:hover:!selected { background: #22242a; }
+QPushButton#choice { text-align: left; padding: 8px 14px; font-size: 14px; }
+QPushButton#choice:hover { border-color: #3d7bfd; }
+
 #dupHead { font-size: 14px; padding: 4px 2px 8px 2px; }
 #dupGroup { background: #202227; border: 1px solid #2d3037; border-radius: 10px; }
 #dupGroup QWidget { background: transparent; }

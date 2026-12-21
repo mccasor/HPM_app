@@ -21,6 +21,8 @@ def run(report_path: str, samples: list[str]) -> int:
     from .core import media  # registra HEIC
     check("heic registrato", lambda: ".heic" in Image.registered_extensions())
     check("send2trash", lambda: __import__("send2trash").__name__)
+    from .core import faces
+    check("modelli volti", lambda: faces.models_available() or (_ for _ in ()).throw(RuntimeError("mancano")))
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -35,6 +37,7 @@ def run(report_path: str, samples: list[str]) -> int:
                 from .core import thumbs
                 return thumbs.make_thumbnail(s, tempfile.mkdtemp()) or "nessuna miniatura"
             check(f"miniatura {s}", thumb)
+            check(f"volti {s}", lambda s=s: f"{len(faces.FaceEngine().analyze(s))} volti")
         else:
             def video(s=s):
                 import tempfile

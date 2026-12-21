@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidg
 from . import __version__
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
+from .ui.people_page import FaceService, PeoplePage
 from .ui.style import STYLE
 from .ui.tags_ui import Tags
 
@@ -34,8 +35,11 @@ class MainWindow(QMainWindow):
         # le etichette sono dati dell'utente: non vanno nella cache, che il sistema può svuotare
         data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
         self.tags = Tags(os.path.join(data_dir, "tags.sqlite"), self)
+        self.faces = FaceService(data_dir, self.tags, self.settings, self)
         self.library = LibraryPage(cache_dir, self.settings, self.tags)
-        self.organize = OrganizePage(self.library.provider, self.settings, self.tags)
+        self.organize = OrganizePage(self.library.provider, self.settings, self.tags, self.faces)
+        self.people = PeoplePage(self.faces, self.library)
+        self.people.status.connect(self.statusBar().showMessage)
         self.library.status.connect(self.statusBar().showMessage)
         self.organize.status.connect(self.statusBar().showMessage)
         self.organize.organized.connect(self._after_organize)
@@ -44,11 +48,12 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(20, 20))
-        for text in ("🖼   Libreria", "🗂   Organizza"):
+        for text in ("🖼   Libreria", "🗂   Organizza", "👤   Persone"):
             QListWidgetItem(text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.library)
         self.pages.addWidget(self.organize)
+        self.pages.addWidget(self.people)
         self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
 
         central = QWidget()
@@ -82,6 +87,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
         self.library.shutdown()
+        if self.people.task:
+            self.people.task.cancel()
+        self.faces.close()
         self.tags.store.close()
         super().closeEvent(e)
 

@@ -39,6 +39,7 @@ def make_dmg():
 
 def main():
     run(sys.executable, "tools/make_icon.py")
+    run(sys.executable, "tools/fetch_models.py")
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "hpm.spec")
     if sys.platform == "darwin":
         make_dmg()

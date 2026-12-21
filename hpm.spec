@@ -19,11 +19,15 @@ EXCLUDES = [
 a = Analysis(
     ["main.py"],
     pathex=["."],
-    datas=[("assets/icon.png", "assets")],
-    hiddenimports=["pillow_heif", "send2trash", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"],
+    datas=[("assets/icon.png", "assets"),
+           ("models/face_detection_yunet_2023mar.onnx", "models"),
+           ("models/face_recognition_sface_2021dec.onnx", "models")],
+    hiddenimports=["pillow_heif", "send2trash", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "cv2"],
     excludes=EXCLUDES,
     noarchive=False,
 )
+# il modulo video di OpenCV (FFmpeg, ~30 MB) non serve: i video li gestisce Qt
+a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
 pyz = PYZ(a.pure)
 
 if sys.platform == "darwin":

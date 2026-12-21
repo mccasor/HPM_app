@@ -2,3 +2,5 @@ PySide6>=6.7
 Pillow>=10.0
 pillow-heif>=0.16
 Send2Trash>=1.8
+opencv-python-headless>=4.8
+numpy>=1.24
