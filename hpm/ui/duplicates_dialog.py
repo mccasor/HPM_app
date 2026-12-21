@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFrame, QGr
 
 from ..core.organizer import MediaItem, default_keep
 from .thumbnails import ThumbnailProvider
+from .widgets import ElidedLabel
 from .viewer import Viewer, format_date
 
 
@@ -45,12 +46,14 @@ class _Card(QFrame):
         else:
             info.append(human_size(item.size))
         info.append(format_date(item.date))
-        info.append(os.path.dirname(item.path))
         label = QLabel("\n".join(info))
         label.setObjectName("dupInfo")
         label.setWordWrap(True)
         label.setMaximumWidth(self.SIZE)
         label.setToolTip(item.path)
+        folder = ElidedLabel(os.path.dirname(item.path))
+        folder.setObjectName("dupInfo")
+        folder.setFixedWidth(self.SIZE)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.addWidget(self.thumb)
@@ -60,6 +63,7 @@ class _Card(QFrame):
             lay.addWidget(tag)
         lay.addWidget(self.check)
         lay.addWidget(label)
+        lay.addWidget(folder)
         self.refresh_thumb()
         self._restyle()
 

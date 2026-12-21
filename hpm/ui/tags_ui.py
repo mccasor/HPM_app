@@ -43,6 +43,9 @@ class Tags(QObject):
     def forget(self, paths):
         self._do(self.store.forget, list(paths))
 
+    def move_tags(self, pairs):
+        self._do(self.store.move_tags, list(pairs))
+
 
 class FlowLayout(QLayout):
     """Dispone i widget in righe che vanno a capo."""
@@ -130,7 +133,7 @@ class TagPanel(QWidget):
         self.edit.setCompleter(self.completer)
         add_b = QPushButton("Aggiungi")
         add_b.clicked.connect(self._add_typed)
-        sugg_t = QLabel("Etichette usate di recente")
+        self.sugg_t = sugg_t = QLabel("Etichette usate di recente")
         sugg_t.setObjectName("hint")
         self.sugg = QWidget()
         self.sugg_l = FlowLayout(self.sugg)
@@ -205,6 +208,9 @@ class TagPanel(QWidget):
             b.setEnabled(n > 0)
             b.clicked.connect(lambda _=False, t=name: self.tags.add(self.paths, t))
             self.sugg_l.addWidget(b)
+        has_sugg = self.sugg_l.count() > 0
+        self.sugg_t.setVisible(has_sugg)
+        self.sugg.setVisible(has_sugg)
         self.current.updateGeometry()
         self.sugg.updateGeometry()
 
@@ -213,7 +219,7 @@ class TagDialog(QDialog):
     def __init__(self, tags: Tags, paths: list[str], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Etichette")
-        self.resize(460, 380)
+        self.resize(460, 300)
         self.panel = TagPanel(tags)
         self.panel.set_paths(paths)
         close = QPushButton("Chiudi")

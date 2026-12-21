@@ -7,7 +7,8 @@ from datetime import datetime
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QRadioButton, QScrollArea, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from ..core import duplicates, naming, organizer
 from .duplicates_dialog import DuplicatesDialog
@@ -20,6 +21,22 @@ SENSITIVITY_LABELS = [
     ("Molto simili (consigliato)", duplicates.SENSITIVITY["molto simili"]),
     ("Simili (anche ritagli/ritocchi leggeri)", duplicates.SENSITIVITY["simili"]),
 ]
+
+
+def disclosure(text: str, target: QWidget) -> QToolButton:
+    """Link «▸ testo» che mostra o nasconde `target` (spiegazioni lunghe chiuse di default)."""
+    b = QToolButton()
+    b.setObjectName("disclosure")
+    b.setCheckable(True)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sync(on: bool):
+        b.setText(("▾  " if on else "▸  ") + text)
+        target.setVisible(on)
+
+    b.toggled.connect(sync)
+    sync(False)
+    return b
 
 
 class FolderField(QWidget):
@@ -87,6 +104,8 @@ class OrganizePage(QWidget):
                         "nome si aggiunge _1, _2… Il modello cartelle vuoto salva tutto nella destinazione.")
         help_l.setWordWrap(True)
         help_l.setObjectName("hint")
+        help_l.hide()
+        help_toggle = disclosure("Segnaposto disponibili", help_l)
         self.preview = QLabel()
         self.preview.setObjectName("preview")
         self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -97,6 +116,7 @@ class OrganizePage(QWidget):
         nl.addRow("Nome del file", self.name_tpl)
         nl.addRow("Esempio", self.preview)
         names_l.addLayout(nl)
+        names_l.addWidget(help_toggle)
         names_l.addWidget(help_l)
 
         # etichette
@@ -110,6 +130,8 @@ class OrganizePage(QWidget):
                           "tutte le sue etichette. Le etichette si assegnano qui oppure nella Libreria.")
         tag_hint.setObjectName("hint")
         tag_hint.setWordWrap(True)
+        tag_hint.hide()
+        tag_toggle = disclosure("Come funziona", tag_hint)
         self.tags_box = QGroupBox("Etichette")
         box_l = QVBoxLayout(self.tags_box)
         tl = QFormLayout()
@@ -119,6 +141,7 @@ class OrganizePage(QWidget):
         btn_row.addStretch(1)
         tl.addRow("", btn_row)
         box_l.addLayout(tl)
+        box_l.addWidget(tag_toggle)
         box_l.addWidget(tag_hint)
 
         # azione e doppioni
@@ -153,6 +176,7 @@ class OrganizePage(QWidget):
         # avvio
         self.go = QPushButton("Analizza e organizza")
         self.go.setObjectName("primary")
+        self.go.setMinimumWidth(220)
         self.go.clicked.connect(self.start)
         self.cancel_btn = QPushButton("Annulla")
         self.cancel_btn.clicked.connect(self.cancel)
@@ -168,11 +192,12 @@ class OrganizePage(QWidget):
         run_row = QHBoxLayout()
         run_row.addWidget(self.go)
         run_row.addWidget(self.cancel_btn)
-        run_row.addWidget(self.progress, 1)
+        run_row.addWidget(self.progress, 3)
+        run_row.addStretch(1)
 
         title = QLabel("Organizza le foto")
         title.setObjectName("pageTitle")
-        sub = QLabel("Sceglie la data di scatto (EXIF, metadati video, nome del file o data del file), "
+        sub = QLabel("Ricava la data di scatto (EXIF, metadati video, nome del file o data del file), "
                      "crea le cartelle e rinomina i file senza mai sovrascrivere nulla.")
         sub.setObjectName("hint")
         sub.setWordWrap(True)
@@ -185,23 +210,41 @@ class OrganizePage(QWidget):
         il.addWidget(sub)
         for w in (folders, names, self.tags_box, actions):
             il.addWidget(w)
-        il.addLayout(run_row)
-        il.addWidget(self.phase)
         il.addWidget(self.log, 1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(inner)
+
+        # barra in basso sempre visibile: riepilogo, avvio e avanzamento
+        self.summary = QLabel()
+        self.summary.setObjectName("hint")
+        run_bar = QWidget()
+        run_bar.setObjectName("runBar")
+        run_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rb = QVBoxLayout(run_bar)
+        rb.setContentsMargins(28, 10, 28, 10)
+        rb.setSpacing(6)
+        rb.addWidget(self.summary)
+        rb.addLayout(run_row)
+        rb.addWidget(self.phase)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(scroll)
+        lay.setSpacing(0)
+        lay.addWidget(scroll, 1)
+        lay.addWidget(run_bar)
 
         self._load_settings()
         for sig in (self.folder_tpl.currentTextChanged, self.name_tpl.currentTextChanged):
             sig.connect(self._update_preview)
         self.find_dups.toggled.connect(self._sync_enabled)
+        for sig in (self.source.changed, self.dest.changed, self.move_rb.toggled, self.find_dups.toggled,
+                    self.find_faces.toggled, self.recursive.toggled):
+            sig.connect(self._update_summary)
         self._sync_enabled()
         self._update_preview()
+        self._update_summary()
 
     # ------------------------------------------------------------------
     def _load_settings(self):
@@ -238,6 +281,23 @@ class OrganizePage(QWidget):
         on = self.find_dups.isChecked()
         for w in (self.sensitivity, self.compare_dest, self.rejected_action):
             w.setEnabled(on)
+
+    def _update_summary(self):
+        src, dst = self.source.text(), self.dest.text()
+        if not src or not dst:
+            missing = "la cartella di origine" if not src else "la cartella di destinazione"
+            self.summary.setText(f"Per iniziare scegli {missing} nella sezione 1.")
+            return
+        verb = "Copia" if self.copy_rb.isChecked() else "Sposta"
+        extra = []
+        if self.find_dups.isChecked():
+            extra.append("cerca i doppioni")
+        if self.find_faces.isChecked():
+            extra.append("riconosce i volti")
+        tail = f", {' e '.join(extra)}" if extra else ""
+        sub = " (con le sottocartelle)" if self.recursive.isChecked() else ""
+        self.summary.setText(f"{verb} le foto da «{os.path.basename(src) or src}»{sub} a "
+                             f"«{os.path.basename(dst) or dst}»{tail}. Prima di toccare i file ti chiede conferma.")
 
     def _uses_tag(self) -> bool:
         return naming.uses_tag(self.folder_tpl.currentText(), self.name_tpl.currentText())
@@ -276,7 +336,14 @@ class OrganizePage(QWidget):
             trash_rejected=self.rejected_action.currentIndex() == 1,
             tag_lookup=self.tags.tags_of,
             untagged_folder=self.untagged.text().strip() or "Senza etichetta",
+            exclude=self._private_dirs(),
         )
+
+    def _private_dirs(self) -> tuple[str, ...]:
+        """La cartella «private» della libreria non va riorganizzata né mostrata tra i doppioni."""
+        from ..core.private import private_dir
+        root = self.settings.value("library_root", "")
+        return (private_dir(root),) if root else ()
 
     # --- flusso ---------------------------------------------------------
     def _busy(self, on: bool):
@@ -413,10 +480,12 @@ class OrganizePage(QWidget):
             QMessageBox.warning(self, "Home Photo Manager", "Scegli prima la cartella di origine.")
             return
         recursive = self.recursive.isChecked()
+        exclude = self._private_dirs()
 
         def work(task):
             from ..core.media import iter_media, media_date
-            paths = list(iter_media(src, recursive))
+            paths = [p for p in iter_media(src, recursive)
+                     if not any(organizer._inside(p, x) for x in exclude)]
             out = []
             for i, p in enumerate(paths):
                 if task.is_cancelled():

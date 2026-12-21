@@ -459,6 +459,8 @@ class PeoplePage(QWidget):
         self.threshold.setToolTip("Quanto devono somigliarsi due volti per essere considerati la stessa persona")
         self.threshold.currentIndexChanged.connect(self._on_threshold)
         clear = QPushButton("Cancella dati dei volti…")
+        clear.setObjectName("danger")
+        clear.setToolTip("Elimina volti, impronte e persone salvati da HPM (le foto non vengono toccate)")
         clear.clicked.connect(self.clear_all)
 
         bar = QHBoxLayout()
@@ -467,6 +469,7 @@ class PeoplePage(QWidget):
         bar.addWidget(self.progress)
         bar.addStretch(1)
         bar.addWidget(self.threshold)
+        bar.addSpacing(18)
         bar.addWidget(clear)
 
         self.tabs = QButtonGroup(self)
@@ -493,7 +496,8 @@ class PeoplePage(QWidget):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.people)
         self.stack.addWidget(self.unknown)
-        self.tabs.idClicked.connect(self.stack.setCurrentIndex)
+        self.stack.addWidget(self._make_empty_state())
+        self.tabs.idClicked.connect(lambda _i: self._sync_stack())
 
         self.missing = QLabel("I modelli per il riconoscimento dei volti non sono disponibili in questa installazione.")
         self.missing.setObjectName("warn")
@@ -516,6 +520,54 @@ class PeoplePage(QWidget):
         service.changed.connect(self.refresh)
         self._groups: list[list[int]] = []
         self.refresh()
+
+    def _make_empty_state(self) -> QWidget:
+        w = QWidget()
+        self.empty_title = QLabel()
+        self.empty_title.setObjectName("emptyTitle")
+        self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_body = QLabel()
+        self.empty_body.setObjectName("hint")
+        self.empty_body.setWordWrap(True)
+        self.empty_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_body.setFixedWidth(520)
+        self.empty_btn = QPushButton("Analizza la libreria")
+        self.empty_btn.setObjectName("primary")
+        self.empty_btn.clicked.connect(self.analyze_library)
+        l = QVBoxLayout(w)
+        l.addStretch(1)
+        l.addWidget(self.empty_title)
+        l.addWidget(self.empty_body, 0, Qt.AlignmentFlag.AlignHCenter)
+        l.addSpacing(8)
+        l.addWidget(self.empty_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        l.addStretch(2)
+        return w
+
+    def _sync_stack(self):
+        tab = max(0, self.tabs.checkedId())
+        lst = (self.people, self.unknown)[tab]
+        if lst.count():
+            self.stack.setCurrentIndex(tab)
+            return
+        scanned = self.service.store.stats()[0]
+        if not self.service.available():
+            title, body = "Riconoscimento dei volti non disponibile", "Mancano i modelli in questa installazione."
+        elif scanned == 0:
+            title = "Nessuna foto analizzata"
+            body = ("Analizza la libreria per trovare i volti nelle foto. Le persone che conosci diventano "
+                    "etichette; i volti nuovi compaiono in «Da identificare», dove dai loro un nome.")
+        elif tab == 0:
+            title = "Nessuna persona ancora"
+            body = "Apri «Da identificare» e dai un nome ai gruppi di volti trovati."
+        else:
+            title = "Nessun volto da identificare"
+            body = "Tutti i volti trovati hanno un nome o sono stati ignorati."
+        self.empty_title.setText(title)
+        self.empty_body.setText(body)
+        self.empty_body.setFixedHeight(self.empty_body.heightForWidth(self.empty_body.width()))
+        self.empty_btn.setVisible(scanned == 0 and self.service.available())
+        self.empty_btn.setEnabled(self.task is None)
+        self.stack.setCurrentIndex(2)
 
     def _on_threshold(self):
         self.service.settings.setValue("faces/threshold", self.threshold.currentData())
@@ -540,6 +592,7 @@ class PeoplePage(QWidget):
             self.unknown.addItem(it)
         self.tab_btns[0].setText(f"Persone ({len(persons)})")
         self.tab_btns[1].setText(f"Da identificare ({len(self._groups)})")
+        self._sync_stack()
 
     def _open_person(self, item):
         PersonDialog(self.service, item.data(Qt.ItemDataRole.UserRole), self.library.provider, self.window()).exec()
@@ -565,6 +618,7 @@ class PeoplePage(QWidget):
         def finish(matched):
             self.task = None
             self.analyze_btn.setEnabled(True)
+            self.empty_btn.setEnabled(True)
             self.cancel_btn.hide()
             self.progress.hide()
             self.service.apply_matches(matched or [])
@@ -577,12 +631,14 @@ class PeoplePage(QWidget):
         task.failed.connect(lambda msg: (finish([]), QMessageBox.critical(self, "Persone", msg)))
         task.always_finish = True  # interrotta: si tengono i risultati parziali
         self.task = task.start()
+        self._sync_stack()
 
     def analyze_library(self):
-        if not self.library.entries:
+        if not self.library.public:
             QMessageBox.information(self, "Persone", "Apri prima una cartella nella Libreria.")
             return
-        self.run_analysis([e.path for e in self.library.entries])
+        # le foto private non vengono analizzate
+        self.run_analysis([e.path for e in self.library.public])
 
     def clear_all(self):
         if QMessageBox.question(

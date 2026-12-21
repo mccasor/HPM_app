@@ -226,7 +226,11 @@ class Viewer(QDialog):
         self.title.setObjectName("viewerTitle")
         self.counter = QLabel()
         self.counter.setObjectName("viewerCounter")
-        prev_b, next_b = QPushButton("◀"), QPushButton("▶")
+        prev_b, next_b = QPushButton("‹"), QPushButton("›")
+        for b, tip in ((prev_b, "Foto precedente (←)"), (next_b, "Foto successiva (→)")):
+            b.setObjectName("viewerNav")
+            b.setToolTip(tip)
+            b.setFixedSize(46, 34)
         prev_b.clicked.connect(lambda: self.step(-1))
         next_b.clicked.connect(lambda: self.step(1))
         reveal = QPushButton("Mostra nella cartella")
@@ -239,6 +243,9 @@ class Viewer(QDialog):
         tag_b.setVisible(tags is not None)
         close_b = QPushButton("✕")
         close_b.setFixedWidth(40)
+        close_b.setToolTip("Chiudi (Esc)")
+        reveal.setToolTip("Apre la cartella che contiene il file")
+        open_b.setToolTip("Apre il file con l'app predefinita del sistema")
         close_b.clicked.connect(self.close)
 
         top = QHBoxLayout()
@@ -328,7 +335,7 @@ class Viewer(QDialog):
         if self.tags is not None:
             names = self.tags.tags_of(e.path)
             if names:
-                text += "   ·   🏷 " + ", ".join(names)
+                text += "   ·   Etichette: " + ", ".join(names)
         self.title.setText(text)
 
     def edit_tags(self):

@@ -45,6 +45,7 @@ class Options:
     # etichette (segnaposto {etichetta})
     tag_lookup: Callable[[str], list[str]] | None = None
     untagged_folder: str = "Senza etichetta"  # le foto con più etichette vanno nella prima inserita
+    exclude: tuple[str, ...] = ()         # cartelle da non toccare né mostrare (es. le foto private)
 
 
 @dataclass
@@ -77,8 +78,9 @@ def _inside(child: str, parent: str) -> bool:
 
 
 def _scan(root: str, recursive: bool, in_dest: bool, skip: str | None, progress: Progress | None,
-          cancelled: Callable[[], bool] | None, phase: str) -> list[MediaItem]:
-    paths = [p for p in iter_media(root, recursive) if not (skip and _inside(p, skip))]
+          cancelled: Callable[[], bool] | None, phase: str, exclude: tuple[str, ...] = ()) -> list[MediaItem]:
+    paths = [p for p in iter_media(root, recursive)
+             if not (skip and _inside(p, skip)) and not any(_inside(p, x) for x in exclude)]
     items = []
     for i, p in enumerate(paths):
         if cancelled and cancelled():
@@ -99,7 +101,8 @@ def analyze(opts: Options, progress: Progress | None = None,
     # se la destinazione è dentro l'origine non bisogna rimescolare i file già organizzati
     skip = opts.destination if (_inside(opts.destination, opts.source)
                                 and not _same_dir(opts.destination, opts.source)) else None
-    items = _scan(opts.source, opts.recursive, False, skip, progress, cancelled, "Lettura delle date")
+    items = _scan(opts.source, opts.recursive, False, skip, progress, cancelled, "Lettura delle date",
+                  opts.exclude)
     analysis = Analysis(items)
     if not opts.find_duplicates or not items:
         return analysis
@@ -108,7 +111,7 @@ def analyze(opts: Options, progress: Progress | None = None,
     if opts.compare_destination and os.path.isdir(opts.destination) and not _same_dir(
             opts.destination, opts.source):
         pool += _scan(opts.destination, True, True, None, progress, cancelled,
-                      "Lettura della destinazione")
+                      "Lettura della destinazione", opts.exclude)
 
     groups = duplicates.group_similar(
         [it.path for it in pool], opts.threshold,

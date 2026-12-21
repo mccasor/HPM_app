@@ -20,6 +20,7 @@ class FolderItem:
     path: str
     count: int
     cover: Entry | None
+    private: bool = False  # cartella «private»: niente copertina, solo il lucchetto
 
     @property
     def name(self) -> str:
@@ -107,6 +108,7 @@ class MediaDelegate(QStyledItemDelegate):
         self.provider = provider
         self.tags = tags
         self.cell = 180
+        self.month_marks = False  # etichetta del mese sulla prima foto di ogni mese
 
     def sizeHint(self, option, index):
         return QSize(self.cell, self.cell)
@@ -122,7 +124,8 @@ class MediaDelegate(QStyledItemDelegate):
         p.setClipPath(clip)
         p.fillRect(r, QColor(44, 46, 52))
 
-        entry = it.cover if isinstance(it, FolderItem) else it
+        entry = it.cover if isinstance(it, FolderItem) and not it.private else \
+            (None if isinstance(it, FolderItem) else it)
         pm = self.provider.get(entry.path, entry.mtime) if entry else None
         if pm is not None:
             p.drawPixmap(r, pm, _cover_rect(pm.size(), r))
@@ -139,18 +142,67 @@ class MediaDelegate(QStyledItemDelegate):
             names = self.tags.tags_of(it.path)
             if names:
                 self._paint_tags(p, r, names)
+        if isinstance(it, Entry) and self.month_marks and self._starts_month(index, it):
+            self._paint_month(p, r, it)
 
         p.setClipping(False)
-        if option.state & QStyle.StateFlag.State_Selected:
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if selected:
             p.setPen(QPen(QColor(90, 160, 255), 3))
             p.setBrush(QColor(90, 160, 255, 50))
             p.drawRoundedRect(QRectF(r).adjusted(1.5, 1.5, -1.5, -1.5), 6, 6)
+            if isinstance(it, Entry):
+                self._paint_check(p, r)
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillRect(r, QColor(255, 255, 255, 18))
+        if option.state & QStyle.StateFlag.State_HasFocus and self.parent().hasFocus():
+            # dove si trova la tastiera: anello chiaro, distinto dalla selezione blu
+            p.setPen(QPen(QColor(255, 255, 255, 220), 2, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            inset = 5 if selected else 1
+            p.drawRoundedRect(QRectF(r).adjusted(inset, inset, -inset, -inset), 5, 5)
         p.restore()
 
+    @staticmethod
+    def _starts_month(index, it: Entry) -> bool:
+        if index.row() == 0:
+            return True
+        prev = index.model().index(index.row() - 1).data(ItemRole)
+        return not isinstance(prev, Entry) or (prev.date.year, prev.date.month) != (it.date.year, it.date.month)
+
+    def _paint_month(self, p: QPainter, r: QRect, it: Entry):
+        f = QFont(p.font())
+        f.setPointSizeF(max(8.0, min(10.5, r.width() / 18)))
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        text = fm.elidedText(month_label(it.date), Qt.TextElideMode.ElideRight, r.width() - 24)
+        w, h = fm.horizontalAdvance(text) + 18, fm.height() + 8
+        pill = QRectF(r.left() + 6, r.top() + 6, w, h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(20, 21, 25, 215))
+        p.drawRoundedRect(pill, h / 2, h / 2)
+        p.setPen(Qt.GlobalColor.white)
+        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _paint_check(self, p: QPainter, r: QRect):
+        d = max(18.0, min(26.0, r.width() * 0.14))
+        c = QRectF(r.right() - d - 6, r.top() + 6, d, d)
+        p.setPen(QPen(Qt.GlobalColor.white, 1.5))
+        p.setBrush(QColor(61, 123, 253))
+        p.drawEllipse(c)
+        pen = QPen(Qt.GlobalColor.white, max(2.0, d / 9), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                   Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolyline(QPolygonF([QPointF(c.left() + d * 0.27, c.top() + d * 0.52),
+                                  QPointF(c.left() + d * 0.44, c.top() + d * 0.69),
+                                  QPointF(c.left() + d * 0.74, c.top() + d * 0.34)]))
+
     def _paint_folder(self, p: QPainter, r: QRect, it: FolderItem, has_cover: bool):
-        if not has_cover:
+        if it.private:
+            self._lock_icon(p, r)
+        elif not has_cover:
             self._folder_icon(p, r)
         grad = QLinearGradient(0, r.bottom() - r.height() * 0.5, 0, r.bottom())
         grad.setColorAt(0, QColor(0, 0, 0, 0))
@@ -168,8 +220,35 @@ class MediaDelegate(QStyledItemDelegate):
         f.setPointSizeF(max(8.0, f.pointSizeF() - 2))
         p.setFont(f)
         p.setPen(QColor(220, 220, 225))
-        p.drawText(r.adjusted(10, 0, -10, -8), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                   f"📁  {it.count} elementi")
+        line_h = p.fontMetrics().height()
+        base = r.bottom() - 8
+        ih = line_h * 0.62
+        iw = ih * 1.3
+        iy = base - line_h / 2 - ih / 2
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(246, 200, 90))
+        p.drawRoundedRect(QRectF(r.left() + 10, iy, iw * 0.45, ih * 0.35), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(r.left() + 10, iy + ih * 0.18, iw, ih * 0.82), 2, 2)
+        p.restore()
+        p.drawText(r.adjusted(int(16 + iw), 0, -10, -8), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
+                   f"{it.count} {'elemento' if it.count == 1 else 'elementi'}")
+
+    def _lock_icon(self, p: QPainter, r: QRect):
+        w = r.width() * 0.26
+        x = r.center().x() - w / 2
+        y = r.center().y() - r.height() * 0.12
+        p.setPen(QPen(QColor(200, 205, 215), max(2.0, w * 0.13), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        arc = QRectF(x + w * 0.18, y - w * 0.62, w * 0.64, w * 0.9)
+        p.drawArc(arc, 0, 180 * 16)
+        p.drawLine(QPointF(arc.left(), arc.center().y()), QPointF(arc.left(), y))
+        p.drawLine(QPointF(arc.right(), arc.center().y()), QPointF(arc.right(), y))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(200, 205, 215))
+        p.drawRoundedRect(QRectF(x, y, w, w * 0.78), w * 0.12, w * 0.12)
+        p.setBrush(QColor(44, 46, 52))
+        p.drawEllipse(QPointF(x + w / 2, y + w * 0.36), w * 0.09, w * 0.09)
 
     def _folder_icon(self, p: QPainter, r: QRect):
         w = r.width() * 0.42
@@ -223,6 +302,7 @@ class MediaGrid(QListView):
         self.provider = provider
         self.model_ = MediaModel(provider, self)
         self.delegate = MediaDelegate(provider, self, tags)
+        self.delegate.month_marks = show_date_popup
         if tags is not None:
             tags.changed.connect(self.viewport().update)
         self.setModel(self.model_)

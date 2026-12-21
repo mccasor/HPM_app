@@ -12,11 +12,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QF
 
 from ..core.library import DateCache, Entry, group_by_month, move_to_trash, scan_library
 from ..core.media import MONTH_NAMES
+from ..core.private import is_private, make_private, make_public, private_dir
 from .grid import FolderItem, MediaGrid
+from .icons import large_photo_icon, small_photo_icon, tag_icon
 from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, open_with_default_app, reveal_in_file_manager
+from .widgets import ElidedLabel
 
 
 def trash_icon(px: int = 36) -> QIcon:
@@ -47,6 +50,7 @@ class FolderIndex:
 
     def __init__(self, root: str, entries: list[Entry]):
         self.root = os.path.normpath(root)
+        self.private = os.path.normpath(private_dir(root))
         self.count: dict[str, int] = {}
         self.cover: dict[str, Entry] = {}
         self.children: dict[str, set[str]] = {}
@@ -54,6 +58,7 @@ class FolderIndex:
         for e in entries:  # già ordinate dalla più recente
             folder = os.path.normpath(e.folder)
             self.files.setdefault(folder, []).append(e)
+            hidden = is_private(e.path, self.root)
             cur = folder
             while True:
                 self.count[cur] = self.count.get(cur, 0) + 1
@@ -62,6 +67,9 @@ class FolderIndex:
                     self.cover[cur] = e
                 if cur == self.root or len(cur) <= len(self.root):
                     break
+                if hidden and cur == self.private:  # «private» si vede solo come cartella, chiusa
+                    self.children.setdefault(self.root, set()).add(cur)
+                    break
                 parent = os.path.dirname(cur)
                 self.children.setdefault(parent, set()).add(cur)
                 cur = parent
@@ -69,7 +77,7 @@ class FolderIndex:
     def items_in(self, folder: str) -> list:
         folder = os.path.normpath(folder)
         subs = sorted(self.children.get(folder, ()), key=lambda p: os.path.basename(p).lower())
-        out: list = [FolderItem(s, self.count[s], self.cover.get(s)) for s in subs]
+        out: list = [FolderItem(s, self.count[s], self.cover.get(s), is_private(s, self.root)) for s in subs]
         out += self.files.get(folder, [])
         return out
 
@@ -114,6 +122,7 @@ class Breadcrumb(QWidget):
 class LibraryPage(QWidget):
     status = Signal(str)
     deleted = Signal(list)  # file spostati nel cestino
+    moved = Signal(list)    # [(da, a)]: file spostati dentro o fuori da «private»
 
     def __init__(self, cache_dir: str, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
@@ -122,13 +131,14 @@ class LibraryPage(QWidget):
         self.provider = ThumbnailProvider(os.path.join(cache_dir, "thumbs"), self)
         self.dates = DateCache(os.path.join(cache_dir, "dates.sqlite"))
         self.root = ""
-        self.entries: list[Entry] = []
+        self.entries: list[Entry] = []  # tutte, private comprese (servono alla vista Cartelle)
+        self.public: list[Entry] = []   # senza le private: Raccolta, Per data, Etichette, Persone
         self.index: FolderIndex | None = None
         self.folder = ""
         self.task: Task | None = None
 
         # barra superiore
-        self.root_label = QLabel("Nessuna cartella scelta")
+        self.root_label = ElidedLabel("Nessuna cartella scelta")
         self.root_label.setObjectName("rootLabel")
         choose = QPushButton("Scegli cartella…")
         choose.setObjectName("primary")
@@ -173,10 +183,21 @@ class LibraryPage(QWidget):
         bar.addWidget(self.root_label, 1)
         bar.addWidget(self.progress)
         bar.addSpacing(10)
+        self.view_count = QLabel()
+        self.view_count.setObjectName("viewCount")
+        self.view_count.setToolTip("Elementi nella vista corrente")
+        bar.addWidget(self.view_count)
+        bar.addSpacing(10)
         bar.addLayout(modes)
         bar.addSpacing(14)
-        bar.addWidget(QLabel("🔍"))
-        bar.addWidget(self.zoom)
+        for icon, tip, pos in ((small_photo_icon(), "Miniature più piccole", 0),
+                               (large_photo_icon(), "Miniature più grandi", 1)):
+            lbl = QLabel()
+            lbl.setPixmap(icon.pixmap(QSize(18, 18)))
+            lbl.setToolTip(tip)
+            if pos:
+                bar.addWidget(self.zoom)
+            bar.addWidget(lbl)
         bar.addSpacing(6)
         bar.addWidget(self.trash_btn)
 
@@ -209,6 +230,7 @@ class LibraryPage(QWidget):
         # modalità Etichette
         self.tag_list = QListWidget()
         self.tag_list.setObjectName("tagList")
+        self.tag_list.setIconSize(QSize(16, 16))
         self.tag_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tag_list.itemSelectionChanged.connect(self._on_tag_selection)
         self.tag_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -258,6 +280,7 @@ class LibraryPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addLayout(bar)
+        lay.addWidget(self._make_selection_bar())
         lay.addWidget(self.stack, 1)
 
         QShortcut(QKeySequence(Qt.Key.Key_T), self, activated=self.edit_selected_tags,
@@ -268,15 +291,57 @@ class LibraryPage(QWidget):
         self._on_zoom(self.zoom.value())
 
     # ------------------------------------------------------------------
+    def _make_selection_bar(self) -> QWidget:
+        """Barra che compare quando ci sono foto selezionate, con le azioni possibili."""
+        self.sel_bar = QWidget()
+        self.sel_bar.setObjectName("selectionBar")
+        self.sel_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.sel_count = QLabel()
+        tag_b = QPushButton("Etichette…  (T)")
+        tag_b.clicked.connect(lambda: self.edit_selected_tags())
+        open_b = QPushButton("Apri")
+        open_b.clicked.connect(self._open_selected)
+        self.private_b = QPushButton("Sposta in private")
+        self.private_b.setToolTip("Sposta le foto nella cartella «private»: non compariranno in Raccolta, "
+                                  "Per data ed Etichette. Le vedi solo aprendo la cartella in Cartelle.")
+        self.private_b.clicked.connect(lambda: self.toggle_private())
+        trash_b = QPushButton("Sposta nel cestino…  (Canc)")
+        trash_b.setObjectName("danger")
+        trash_b.clicked.connect(lambda: self.delete_selected())
+        clear_b = QPushButton("Deseleziona  (Esc)")
+        clear_b.clicked.connect(lambda: self.current_grid().clearSelection())
+        l = QHBoxLayout(self.sel_bar)
+        l.setContentsMargins(16, 6, 16, 6)
+        l.addWidget(self.sel_count)
+        l.addSpacing(12)
+        for b in (open_b, tag_b, self.private_b, trash_b):
+            b.setObjectName(b.objectName() or "small")
+            l.addWidget(b)
+        l.addStretch(1)
+        clear_b.setObjectName("small")
+        l.addWidget(clear_b)
+        self.sel_bar.hide()
+        return self.sel_bar
+
+    def _open_selected(self):
+        g = self.current_grid()
+        sel = g.selected_entries()
+        if sel:
+            self._activate(g, sel[0])
+
     def _make_grid(self, popup: bool) -> MediaGrid:
         g = MediaGrid(self.provider, show_date_popup=popup, tags=self.tags)
         g.activatedItem.connect(lambda it, g=g: self._activate(g, it))
         g.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         g.customContextMenuRequested.connect(lambda pos, g=g: self._context_menu(g, pos))
         g.selectionModel().selectionChanged.connect(lambda *_: self._update_trash())
+        for sig in (g.model_.modelReset, g.model_.rowsRemoved):
+            sig.connect(lambda *_: self._update_view_count())
         for seq in (QKeySequence(QKeySequence.StandardKey.Delete), QKeySequence("Ctrl+Backspace")):
             QShortcut(seq, g, activated=lambda g=g: self.delete_selected(g),
                       context=Qt.ShortcutContext.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), g, activated=g.clearSelection,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         return g
 
     def _grids(self):
@@ -294,8 +359,33 @@ class LibraryPage(QWidget):
         TagDialog(self.tags, paths, self.window()).exec()
 
     def _update_trash(self):
-        has = self.stack.currentIndex() < 4 and bool(self.current_grid().selected_entries())
-        self.trash_btn.setEnabled(has)
+        n = len(self.current_grid().selected_entries()) if self.stack.currentIndex() < 4 else 0
+        self.trash_btn.setEnabled(n > 0)
+        total = len(self.current_grid().model_.entries())
+        if n:
+            sel = self.current_grid().selected_entries()
+            back = all(is_private(e.path, self.root) for e in sel)
+            self.private_b.setText("Togli da private" if back else "Sposta in private")
+        self.sel_count.setText(f"{n} {'elemento selezionato' if n == 1 else 'elementi selezionati'} su {total}")
+        self.sel_bar.setVisible(n > 0)
+
+    def _update_view_count(self):
+        """Quante foto e video (e cartelle) mostra la vista corrente."""
+        if self.stack.currentIndex() >= 4 or not self.root or \
+                (self.stack.currentIndex() == 3 and not self._selected_tags() and not self.tag_grid.model_.items):
+            self.view_count.setText("")
+            return
+        items = self.current_grid().model_.items
+        folders = sum(1 for it in items if isinstance(it, FolderItem))
+        videos = sum(1 for it in items if isinstance(it, Entry) and it.is_video)
+        photos = len(items) - folders - videos
+        parts = [f"{photos} foto"] if photos or not (videos or folders) else []
+        if videos:
+            parts.append(f"{videos} video")
+        if folders:
+            parts.append(f"{folders} {'cartella' if folders == 1 else 'cartelle'}")
+        self.view_count.setText(" · ".join(parts))
+        self._update_trash()
 
     def delete_selected(self, grid: MediaGrid | None = None):
         grid = grid or self.current_grid()
@@ -331,9 +421,48 @@ class LibraryPage(QWidget):
             QMessageBox.warning(self.window(), "Cestino",
                                 f"Non è stato possibile spostare {len(failed)} file:\n{lines}{more}")
 
+    def toggle_private(self, grid: MediaGrid | None = None):
+        """Sposta le foto selezionate in «private», o le rimette al loro posto se sono già tutte private."""
+        grid = grid or self.current_grid()
+        sel = grid.selected_entries()
+        if not sel or not self.root:
+            self.status.emit("Seleziona prima una o più foto")
+            return
+        back = all(is_private(e.path, self.root) for e in sel)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            done, failed = (make_public if back else make_private)(self.root, [e.path for e in sel])
+        finally:
+            QApplication.restoreOverrideCursor()
+        if done:
+            self.tags.move_tags(done)
+            self.moved.emit(done)
+            new_path = dict(done)
+            old = {e.path: e for e in self.entries}
+            rows = []
+            for src, dst in done:
+                e = old.get(src)
+                if e:
+                    rows.append((dst, e.mtime, os.path.getsize(dst), e.date.timestamp()))
+            self.dates.store(rows)  # niente da rileggere: la data di scatto è la stessa
+            entries = [Entry(new_path[e.path], e.date, e.mtime) if e.path in new_path else e
+                       for e in self.entries]
+            entries.sort(key=lambda e: (e.date, e.name), reverse=True)
+            self._set_entries(entries)
+            n = len(done)
+            what = "1 foto" if n == 1 else f"{n} foto"
+            self.status.emit(f"{what} rimess{'a' if n == 1 else 'e'} al loro posto" if back else
+                             f"{what} spostat{'a' if n == 1 else 'e'} in «private»: le trovi in Cartelle")
+        if failed:
+            lines = "\n".join(f"• {os.path.basename(p)}: {err}" for p, err in failed[:10])
+            more = f"\n… e altri {len(failed) - 10}" if len(failed) > 10 else ""
+            QMessageBox.warning(self.window(), "Foto private",
+                                f"Non è stato possibile spostare {len(failed)} file:\n{lines}{more}")
+
     def _remove_entries(self, paths: list[str]):
         gone = set(paths)
         self.entries = [e for e in self.entries if e.path not in gone]
+        self.public = [e for e in self.public if e.path not in gone]
         self.index = FolderIndex(self.root, self.entries)
         for g in (self.all_grid, self.date_grid, self.tag_grid):
             g.model_.remove_paths(gone)
@@ -392,18 +521,27 @@ class LibraryPage(QWidget):
         entries, relinked = result
         self.task = None
         self.progress.hide()
-        self.entries = entries
-        self.index = FolderIndex(self.root, entries)
-        videos = sum(1 for e in entries if e.is_video)
-        self.status.emit(f"{len(entries) - videos} foto e {videos} video in {self.root}")
-        keep_folder = self.folder if self.folder and self.folder.startswith(self.root) else self.root
-        self.open_folder(keep_folder)
-        self.all_grid.set_items(entries)
-        self._fill_tree()
+        self._set_entries(entries)
         if relinked:
             self.tags.changed.emit()
-        else:
-            self._fill_tags()
+
+    def _set_entries(self, entries: list[Entry]):
+        self.entries = entries
+        self.public = [e for e in entries if not is_private(e.path, self.root)]
+        self.index = FolderIndex(self.root, entries)
+        videos = sum(1 for e in self.public if e.is_video)
+        self.status.emit(f"{len(self.public) - videos} foto e {videos} video")
+        keep_folder = self.folder if self.folder and self.folder.startswith(self.root) else self.root
+        if not os.path.isdir(keep_folder):
+            keep_folder = self.root
+        bar = self.folder_grid.verticalScrollBar()
+        pos = bar.value() if keep_folder == self.folder else 0
+        self.open_folder(keep_folder)
+        bar.setValue(pos)
+        self.all_grid.set_items(self.public)
+        cur = self.tree.currentItem()
+        self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
+        self._fill_tags()
         self.set_mode(self.mode_group.checkedId())
 
     def set_mode(self, mode: int):
@@ -413,6 +551,7 @@ class LibraryPage(QWidget):
             return
         self.stack.setCurrentIndex(mode)
         self._update_trash()
+        self._update_view_count()
 
     # --- Cartelle -------------------------------------------------------
     def open_folder(self, folder: str):
@@ -426,7 +565,7 @@ class LibraryPage(QWidget):
     def _fill_tree(self, keep=None):
         self.tree.blockSignals(True)
         self.tree.clear()
-        grouped = group_by_month(self.entries)
+        grouped = group_by_month(self.public)
         first = None
         for year, months in grouped.items():
             total = sum(len(v) for v in months.values())
@@ -480,18 +619,20 @@ class LibraryPage(QWidget):
         selected = {i.data(Qt.ItemDataRole.UserRole) for i in self.tag_list.selectedItems()}
         counts: dict[str, int] = {}
         untagged = 0
-        for e in self.entries:
+        for e in self.public:
             names = self.tags.tags_of(e.path)
             untagged += not names
             for n in names:
                 counts[n] = counts.get(n, 0) + 1
         self.tag_list.blockSignals(True)
         self.tag_list.clear()
-        none_item = QListWidgetItem(f"Senza etichetta   ({untagged})")
+        blank = QPixmap(16, 16)
+        blank.fill(Qt.GlobalColor.transparent)
+        none_item = QListWidgetItem(QIcon(blank), f"Senza etichetta   ({untagged})")
         none_item.setData(Qt.ItemDataRole.UserRole, "")
         self.tag_list.addItem(none_item)
         for name in sorted(counts, key=str.casefold):
-            it = QListWidgetItem(f"🏷  {name}   ({counts[name]})")
+            it = QListWidgetItem(tag_icon(), f"{name}   ({counts[name]})")
             it.setData(Qt.ItemDataRole.UserRole, name)
             self.tag_list.addItem(it)
             it.setSelected(name in selected)
@@ -509,11 +650,11 @@ class LibraryPage(QWidget):
             self.tag_grid.set_items([])
             return
         if "" in names:
-            items = [e for e in self.entries if not self.tags.tags_of(e.path)]
+            items = [e for e in self.public if not self.tags.tags_of(e.path)]
             self.tag_header.setText(f"Foto senza etichetta · {len(items)}")
         else:
             keys = self.tags.paths_with(names)
-            items = [e for e in self.entries if self.tags.key(e.path) in keys]
+            items = [e for e in self.public if self.tags.key(e.path) in keys]
             self.tag_header.setText(f"{' + '.join(names)} · {len(items)} foto")
         old = [e.path for e in self.tag_grid.model_.entries()]
         if old != [e.path for e in items]:
@@ -594,6 +735,9 @@ class LibraryPage(QWidget):
                            lambda: self.edit_selected_tags(grid))
             menu.addSeparator()
             menu.addAction("Apri con l'app predefinita", lambda: open_with_default_app(path))
+            back = all(is_private(e.path, self.root) for e in grid.selected_entries())
+            menu.addAction("Togli da private" if back else "Sposta in private",
+                           lambda: self.toggle_private(grid))
             menu.addAction("Sposta nel cestino…  (Canc)" if n == 1 else f"Sposta {n} elementi nel cestino…  (Canc)",
                            lambda: self.delete_selected(grid))
         else:

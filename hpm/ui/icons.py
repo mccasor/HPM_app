@@ -1,0 +1,120 @@
+"""Icone disegnate a linee: uguali su Windows e macOS (le emoji cambiano da un sistema all'altro)."""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+NORMAL = "#c9ccd6"
+ACTIVE = "#ffffff"
+DISABLED = "#4a4d55"
+
+
+def _pen(color: str, u: float, width: float = 1.8) -> QPen:
+    return QPen(QColor(color), width * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin)
+
+
+def _icon(draw, px: int = 40, colors=((QIcon.Mode.Normal, NORMAL), (QIcon.Mode.Active, ACTIVE),
+                                      (QIcon.Mode.Selected, ACTIVE), (QIcon.Mode.Disabled, DISABLED))) -> QIcon:
+    """`draw(painter, u, color)` disegna su una griglia 24×24 (u = un'unità)."""
+    icon = QIcon()
+    for mode, color in colors:
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        u = px / 24
+        p.setPen(_pen(color, u))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        draw(p, u, color)
+        p.end()
+        icon.addPixmap(pm, mode)
+    return icon
+
+
+def _photo(p: QPainter, u: float, color: str, rect: QRectF | None = None):
+    r = rect or QRectF(3 * u, 5 * u, 18 * u, 14 * u)
+    p.drawRoundedRect(r, 2 * u, 2 * u)
+    s = r.width() / 18
+    path = QPainterPath(QPointF(r.left() + 1.5 * s, r.bottom() - 2 * s))
+    path.lineTo(r.left() + 6.5 * s, r.top() + 7 * s)
+    path.lineTo(r.left() + 10.5 * s, r.bottom() - 4 * s)
+    path.lineTo(r.left() + 13 * s, r.top() + 9 * s)
+    path.lineTo(r.right() - 1.5 * s, r.bottom() - 2 * s)
+    p.drawPath(path)
+    p.drawEllipse(QPointF(r.right() - 4 * s, r.top() + 3.8 * s), 1.4 * s, 1.4 * s)
+
+
+def library_icon() -> QIcon:
+    return _icon(_photo)
+
+
+def organize_icon() -> QIcon:
+    def draw(p, u, _c):
+        path = QPainterPath(QPointF(3 * u, 7 * u))
+        path.lineTo(3 * u, 18.5 * u)
+        path.quadTo(3 * u, 20 * u, 4.5 * u, 20 * u)
+        path.lineTo(19.5 * u, 20 * u)
+        path.quadTo(21 * u, 20 * u, 21 * u, 18.5 * u)
+        path.lineTo(21 * u, 9.5 * u)
+        path.quadTo(21 * u, 8 * u, 19.5 * u, 8 * u)
+        path.lineTo(12 * u, 8 * u)
+        path.lineTo(10 * u, 5 * u)
+        path.lineTo(4.5 * u, 5 * u)
+        path.quadTo(3 * u, 5 * u, 3 * u, 6.5 * u)
+        p.drawPath(path)
+        p.drawLine(QPointF(8 * u, 14 * u), QPointF(16 * u, 14 * u))
+        p.drawLine(QPointF(13 * u, 11 * u), QPointF(16 * u, 14 * u))
+        p.drawLine(QPointF(13 * u, 17 * u), QPointF(16 * u, 14 * u))
+    return _icon(draw)
+
+
+def people_icon() -> QIcon:
+    def draw(p, u, _c):
+        p.drawEllipse(QPointF(12 * u, 8.5 * u), 3.8 * u, 3.8 * u)
+        path = QPainterPath(QPointF(4.5 * u, 20.5 * u))
+        path.cubicTo(5 * u, 15 * u, 19 * u, 15 * u, 19.5 * u, 20.5 * u)
+        p.drawPath(path)
+    return _icon(draw)
+
+
+def tag_icon() -> QIcon:
+    def draw(p, u, _c):
+        path = QPainterPath(QPointF(3.5 * u, 4.5 * u))
+        path.lineTo(11 * u, 4.5 * u)
+        path.lineTo(20 * u, 13.5 * u)
+        path.lineTo(13.5 * u, 20 * u)
+        path.lineTo(3.5 * u, 11 * u)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawEllipse(QPointF(8 * u, 9 * u), 1.5 * u, 1.5 * u)
+    return _icon(draw, colors=((QIcon.Mode.Normal, "#e0b450"), (QIcon.Mode.Selected, "#ffe3a3")))
+
+
+def small_photo_icon() -> QIcon:
+    return _icon(lambda p, u, c: _photo(p, u, c, QRectF(7 * u, 8.5 * u, 10 * u, 8 * u)))
+
+
+def large_photo_icon() -> QIcon:
+    return _icon(lambda p, u, c: _photo(p, u, c, QRectF(2.5 * u, 4.5 * u, 19 * u, 15 * u)))
+
+
+def check_image(path: str, px: int = 30) -> str:
+    """Salva il segno di spunta per le caselle e restituisce il percorso, con le / per i fogli di stile."""
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        u = px / 24
+        p.setPen(_pen("#ffffff", u, 3.0))
+        path_ = QPainterPath(QPointF(5.5 * u, 12.5 * u))
+        path_.lineTo(10 * u, 17 * u)
+        path_.lineTo(18.5 * u, 7.5 * u)
+        p.drawPath(path_)
+        p.end()
+        pm.save(path, "PNG")
+    return path.replace("\\", "/")

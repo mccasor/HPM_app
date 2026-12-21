@@ -13,7 +13,8 @@ from . import __version__
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
-from .ui.style import STYLE
+from .ui.icons import library_icon, organize_icon, people_icon
+from .ui.style import style_sheet
 from .ui.tags_ui import Tags
 
 APP_NAME = "Home Photo Manager"
@@ -44,13 +45,15 @@ class MainWindow(QMainWindow):
         self.organize.status.connect(self.statusBar().showMessage)
         self.organize.organized.connect(self._after_organize)
         self.library.deleted.connect(self._after_delete)
+        self.library.moved.connect(self._after_move)
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(20, 20))
-        for text in ("🖼   Libreria", "🗂   Organizza", "👤   Persone"):
-            QListWidgetItem(text, self.nav)
+        for text, icon in (("Libreria", library_icon()), ("Organizza", organize_icon()),
+                           ("Persone", people_icon())):
+            QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.library)
         self.pages.addWidget(self.organize)
@@ -89,6 +92,14 @@ class MainWindow(QMainWindow):
         self.faces.store.forget(paths)
         self.faces.changed.emit()
 
+    def _after_move(self, pairs: list):
+        # una foto resa privata non deve comparire in Persone: i suoi volti vengono dimenticati
+        # (le etichette restano). Se torna visibile, la prossima analisi li ritrova.
+        from .core.private import is_private
+        self.faces.store.forget([src for src, dst in pairs if is_private(dst, self.library.root)])
+        self.faces.store.move_keys([(src, dst) for src, dst in pairs if not is_private(dst, self.library.root)])
+        self.faces.changed.emit()
+
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
         self.library.shutdown()
@@ -108,7 +119,8 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
+    cache = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    app.setStyleSheet(style_sheet(os.path.join(cache, "ui")))
     icon = resource_path("icon.png")
     if os.path.exists(icon):
         app.setWindowIcon(QIcon(icon))
