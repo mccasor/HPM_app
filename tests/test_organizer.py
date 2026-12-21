@@ -89,14 +89,14 @@ def test_organize_by_tag_first_and_untagged(make_photo, tmp_path):
                    "2023/Senza etichetta/Maggio_2023.jpg"]
 
 
-def test_organize_copy_per_tag_with_move(make_photo, tmp_path):
+def test_multi_tag_goes_only_to_first_tag_folder(make_photo, tmp_path):
     make_photo("a.jpg", datetime(2023, 3, 1))
     opts = _opts(tmp_path, find_duplicates=False, folder_template="{anno}/{mese_nome}/{etichetta}",
-                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"]}), copy_per_tag=True)
+                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"]}))
     plan = organizer.plan(opts, organizer.analyze(opts).items)
-    assert len(plan) == 2
+    assert len(plan) == 1  # mai copie: una sola destinazione, la prima etichetta inserita
     res = organizer.execute(opts, plan, [])
-    assert not res.errors and len(res.done) == 2
+    assert not res.errors
     dst = tmp_path / "dst" / "2023" / "Marzo"
-    assert os.path.exists(dst / "Mare" / "Marzo_2023.jpg") and os.path.exists(dst / "Estate" / "Marzo_2023.jpg")
-    assert os.listdir(tmp_path / "src") == []  # spostato: l'originale non resta
+    assert os.listdir(dst) == ["Mare"]
+    assert os.listdir(tmp_path / "src") == []

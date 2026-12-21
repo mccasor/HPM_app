@@ -101,19 +101,18 @@ class OrganizePage(QWidget):
         # etichette
         self.untagged = QLineEdit()
         self.untagged.setPlaceholderText("Senza etichetta")
-        self.multi_tag = QComboBox()
-        self.multi_tag.addItems(["Nella cartella della prima etichetta", "Una copia in ogni cartella di etichetta"])
         self.tag_btn = QPushButton("Etichetta le foto da organizzare…")
         self.tag_btn.clicked.connect(self.tag_source)
         tag_hint = QLabel("Usa <code>{etichetta}</code> nel modello (es. <code>{anno}/{etichetta}</code>) per "
-                          "organizzare per etichetta. Le etichette si assegnano qui oppure nella Libreria.")
+                          "organizzare per etichetta. Una foto con più etichette va solo nella cartella della "
+                          "<b>prima etichetta inserita</b> (nessuna copia), ma nella Libreria compare sotto "
+                          "tutte le sue etichette. Le etichette si assegnano qui oppure nella Libreria.")
         tag_hint.setObjectName("hint")
         tag_hint.setWordWrap(True)
         self.tags_box = QGroupBox("Etichette")
         box_l = QVBoxLayout(self.tags_box)
         tl = QFormLayout()
         tl.addRow("Foto senza etichetta in", self.untagged)
-        tl.addRow("Foto con più etichette", self.multi_tag)
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.tag_btn)
         btn_row.addStretch(1)
@@ -213,7 +212,6 @@ class OrganizePage(QWidget):
         self.compare_dest.setChecked(s.value("org/compare_dest", True, type=bool))
         self.rejected_action.setCurrentIndex(int(s.value("org/rejected", 0)))
         self.untagged.setText(s.value("org/untagged", "Senza etichetta"))
-        self.multi_tag.setCurrentIndex(int(s.value("org/multi_tag", 0)))
 
     def _save_settings(self):
         s = self.settings
@@ -228,7 +226,6 @@ class OrganizePage(QWidget):
         s.setValue("org/compare_dest", self.compare_dest.isChecked())
         s.setValue("org/rejected", self.rejected_action.currentIndex())
         s.setValue("org/untagged", self.untagged.text())
-        s.setValue("org/multi_tag", self.multi_tag.currentIndex())
 
     def _sync_enabled(self):
         on = self.find_dups.isChecked()
@@ -243,7 +240,6 @@ class OrganizePage(QWidget):
         ftpl, ntpl = self.folder_tpl.currentText(), self.name_tpl.currentText()
         uses_tag = naming.uses_tag(ftpl, ntpl)
         self.untagged.setEnabled(uses_tag)
-        self.multi_tag.setEnabled(uses_tag)
         try:
             if ftpl.strip():
                 naming.validate(ftpl, allow_slash=True)
@@ -273,7 +269,6 @@ class OrganizePage(QWidget):
             trash_rejected=self.rejected_action.currentIndex() == 1,
             tag_lookup=self.tags.tags_of,
             untagged_folder=self.untagged.text().strip() or "Senza etichetta",
-            copy_per_tag=self.multi_tag.currentIndex() == 1,
         )
 
     # --- flusso ---------------------------------------------------------
@@ -362,10 +357,7 @@ class OrganizePage(QWidget):
             return
 
         verb = "copiati" if opts.copy else "spostati"
-        n_files = len({a.item.path for a in assignments})
-        msg = f"{n_files} file verranno {verb} in:\n{opts.destination}"
-        if len(assignments) > n_files:
-            msg += f"\n(in tutto {len(assignments)} copie, una per ogni etichetta)"
+        msg = f"{len(assignments)} file verranno {verb} in:\n{opts.destination}"
         if rejected:
             where = "spostati nel Cestino" if opts.trash_rejected else "lasciati dove sono"
             msg += f"\n\n{len(rejected)} doppioni non tenuti verranno {where}."
@@ -421,7 +413,7 @@ class OrganizePage(QWidget):
         self.task.start()
 
     def _update_tags_after(self, opts: organizer.Options, res: organizer.Result):
-        """Le etichette seguono i file: copiate sulle nuove posizioni e tolte dai file spariti."""
+        """Le etichette (tutte, non solo quella usata per la cartella) seguono i file."""
         pairs = [(a.item.path, a.target) for a in res.done]
         if pairs:
             self.tags.copy_tags(pairs)
@@ -436,8 +428,6 @@ class OrganizePage(QWidget):
         self._update_tags_after(opts, res)
         lines = [f"{os.path.basename(a.item.path)}  →  {os.path.relpath(a.target, opts.destination)}"
                  for a in res.done]
-        # più destinazioni per lo stesso file (una copia per etichetta)
-        n_files = len({a.item.path for a in res.done})
         if res.rejected:
             action = "nel Cestino" if opts.trash_rejected else "non toccati"
             lines.append("")
@@ -448,9 +438,7 @@ class OrganizePage(QWidget):
             lines.append("Errori:")
             lines += [f"  {p}: {e}" for p, e in res.errors]
         self.log.setPlainText("\n".join(lines))
-        summary = f"Fatto: {n_files} file organizzati"
-        if len(res.done) > n_files:
-            summary += f" ({len(res.done)} copie per etichetta)"
+        summary = f"Fatto: {len(res.done)} file organizzati"
         if res.errors:
             summary += f", {len(res.errors)} errori"
         self.phase.setText(summary + ".")
