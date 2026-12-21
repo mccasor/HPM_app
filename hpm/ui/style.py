@@ -78,6 +78,24 @@ QSlider::sub-page:horizontal { background: #3d7bfd; border-radius: 2px; }
 #viewerTitle { font-size: 14px; font-weight: 600; }
 #viewerCounter { color: #9a9eaa; }
 
+#tagTitle { font-weight: 600; font-size: 14px; padding-bottom: 4px; }
+#tagHeader { font-size: 15px; font-weight: 600; padding: 10px 14px; }
+#tagSide { background: #17181b; }
+#tagSide QWidget { background: transparent; }
+#tagSide QLineEdit { background: #24262c; }
+#tagList { background: transparent; border: none; outline: 0; }
+#tagList::item { padding: 7px 8px; border-radius: 6px; }
+#tagList::item:selected { background: #2a3550; color: white; }
+#tagList::item:hover:!selected { background: #202228; }
+#chip { background: #3a3220; border: 1px solid #806a2e; border-radius: 13px; }
+#chipPartial { background: #26282e; border: 1px dashed #806a2e; border-radius: 13px; }
+#chip QLabel, #chipPartial QLabel { color: #ffe3a3; background: transparent; }
+QPushButton#chipBtn { background: transparent; border: none; padding: 0 6px; color: #d9c08a; font-weight: 700; }
+QPushButton#chipBtn:hover { color: white; }
+QPushButton#suggestion { background: #24262c; border: 1px solid #3d4049; border-radius: 13px; padding: 4px 12px;
+    color: #cfd3dc; }
+QPushButton#suggestion:hover { border-color: #806a2e; color: #ffe3a3; }
+
 #dupHead { font-size: 14px; padding: 4px 2px 8px 2px; }
 #dupGroup { background: #202227; border: 1px solid #2d3037; border-radius: 10px; }
 #dupGroup QWidget { background: transparent; }

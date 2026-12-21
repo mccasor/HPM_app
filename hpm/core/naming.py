@@ -17,6 +17,7 @@ TOKENS = {
     "minuto": "minuti (05)",
     "secondo": "secondi (59)",
     "nome": "nome originale del file",
+    "etichetta": "etichetta della foto",
     "n": "numero progressivo",
 }
 
@@ -43,7 +44,7 @@ def validate(template: str, allow_slash: bool) -> None:
         raise TemplateError("Il nome del file non può contenere / o \\")
 
 
-def _values(dt: datetime, original: str, n: int | None) -> dict[str, str]:
+def _values(dt: datetime, original: str, n: int | None, tag: str = "") -> dict[str, str]:
     return {
         "anno": f"{dt.year:04d}",
         "mese": f"{dt.month:02d}",
@@ -54,6 +55,7 @@ def _values(dt: datetime, original: str, n: int | None) -> dict[str, str]:
         "secondo": f"{dt.second:02d}",
         "nome": os.path.splitext(os.path.basename(original))[0],
         "n": "" if n is None else str(n),
+        "etichetta": tag.replace("/", "_").replace("\\", "_"),
     }
 
 
@@ -62,27 +64,27 @@ def _clean_part(part: str) -> str:
     return part or "_"
 
 
-def render(template: str, dt: datetime, original: str = "", n: int | None = None) -> str:
-    vals = _values(dt, original, n)
+def render(template: str, dt: datetime, original: str = "", n: int | None = None, tag: str = "") -> str:
+    vals = _values(dt, original, n, tag)
     return _TOKEN_RE.sub(lambda m: vals.get(m.group(1), m.group(0)), template)
 
 
-def folder_for(template: str, dt: datetime, original: str = "") -> str:
+def folder_for(template: str, dt: datetime, original: str = "", tag: str = "") -> str:
     """Percorso relativo della cartella (con / come separatore)."""
     if not template.strip():
         return ""
-    parts = render(template, dt, original, None).replace("\\", "/").split("/")
+    parts = render(template, dt, original, None, tag).replace("\\", "/").split("/")
     return "/".join(_clean_part(p) for p in parts if p.strip())
 
 
-def file_name(template: str, dt: datetime, original: str, n: int | None) -> str:
+def file_name(template: str, dt: datetime, original: str, n: int | None, tag: str = "") -> str:
     """Nome del file con estensione minuscola. Se il modello non usa {n}, il contatore
     viene aggiunto in coda come _1, _2, ... solo quando serve."""
     ext = os.path.splitext(original)[1].lower()
     if "{n}" in template:
-        base = render(template, dt, original, n if n is not None else 1)
+        base = render(template, dt, original, n if n is not None else 1, tag)
     else:
-        base = render(template, dt, original, None)
+        base = render(template, dt, original, None, tag)
         if n is not None:
             base = f"{base}_{n}"
     return _clean_part(base) + ext
@@ -90,3 +92,7 @@ def file_name(template: str, dt: datetime, original: str, n: int | None) -> str:
 
 def uses_counter(template: str) -> bool:
     return "{n}" in template
+
+
+def uses_tag(*templates: str) -> bool:
+    return any("{etichetta}" in t for t in templates)

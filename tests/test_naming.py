@@ -31,3 +31,11 @@ def test_validation():
     with pytest.raises(naming.TemplateError):
         naming.validate("{anno}/{n}", allow_slash=True)
     naming.validate("{anno}/{mese_nome}", allow_slash=True)
+
+
+def test_tag_token():
+    naming.validate("{anno}/{etichetta}", allow_slash=True)
+    assert naming.folder_for("{anno}/{mese_nome}/{etichetta}", DT, "x.jpg", "Mare") == "2024/Marzo/Mare"
+    assert naming.folder_for("{anno}/{etichetta}", DT, "x.jpg", "a/b") == "2024/a_b"
+    assert naming.file_name("{etichetta}_{anno}", DT, "x.JPG", None, "Mare") == "Mare_2024.jpg"
+    assert naming.uses_tag("{anno}/{etichetta}") and not naming.uses_tag("{anno}")

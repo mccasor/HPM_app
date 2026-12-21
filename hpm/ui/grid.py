@@ -88,9 +88,10 @@ def _cover_rect(src: QSize, dst: QRect) -> QRect:
 class MediaDelegate(QStyledItemDelegate):
     PAD = 2
 
-    def __init__(self, provider: ThumbnailProvider, parent=None):
+    def __init__(self, provider: ThumbnailProvider, parent=None, tags=None):
         super().__init__(parent)
         self.provider = provider
+        self.tags = tags
         self.cell = 180
 
     def sizeHint(self, option, index):
@@ -120,6 +121,10 @@ class MediaDelegate(QStyledItemDelegate):
             self._paint_folder(p, r, it, pm is not None)
         elif it.is_video:
             self._paint_play(p, r)
+        if isinstance(it, Entry) and self.tags is not None and r.width() >= 100:
+            names = self.tags.tags_of(it.path)
+            if names:
+                self._paint_tags(p, r, names)
 
         p.setClipping(False)
         if option.state & QStyle.StateFlag.State_Selected:
@@ -163,6 +168,24 @@ class MediaDelegate(QStyledItemDelegate):
         p.setBrush(QColor(246, 200, 90))
         p.drawRoundedRect(QRectF(x, y + h * 0.15, w, h * 0.85), 5, 5)
 
+    def _paint_tags(self, p: QPainter, r: QRect, names: list[str]):
+        f = QFont(p.font())
+        f.setPointSizeF(8.5)
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        text = names[0] if len(names) == 1 else f"{names[0]}  +{len(names) - 1}"
+        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, r.width() - 34)
+        w, h = fm.horizontalAdvance(text) + 22, fm.height() + 6
+        pill = QRectF(r.left() + 6, r.bottom() - h - 6, w, h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(20, 22, 28, 200))
+        p.drawRoundedRect(pill, h / 2, h / 2)
+        p.setBrush(QColor(255, 196, 70))
+        p.drawEllipse(QPointF(pill.left() + 9, pill.center().y()), 3, 3)
+        p.setPen(Qt.GlobalColor.white)
+        p.drawText(pill.adjusted(16, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
     def _paint_play(self, p: QPainter, r: QRect):
         d = max(24.0, min(44.0, r.width() * 0.22))
         c = QRectF(r.center().x() - d / 2, r.center().y() - d / 2, d, d)
@@ -181,11 +204,13 @@ class MediaGrid(QListView):
 
     activatedItem = Signal(object)  # FolderItem o Entry
 
-    def __init__(self, provider: ThumbnailProvider, show_date_popup: bool = False, parent=None):
+    def __init__(self, provider: ThumbnailProvider, show_date_popup: bool = False, parent=None, tags=None):
         super().__init__(parent)
         self.provider = provider
         self.model_ = MediaModel(provider, self)
-        self.delegate = MediaDelegate(provider, self)
+        self.delegate = MediaDelegate(provider, self, tags)
+        if tags is not None:
+            tags.changed.connect(self.viewport().update)
         self.setModel(self.model_)
         self.setItemDelegate(self.delegate)
         self.setViewMode(QListView.ViewMode.IconMode)

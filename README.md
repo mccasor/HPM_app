@@ -8,6 +8,7 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 - Scegli la cartella da cui prendere le foto (con o senza sottocartelle) e quella di destinazione.
 - La data di scatto viene presa, in ordine, da: EXIF (JPEG/HEIC/PNG), metadati dei video (`com.apple.quicktime.creationdate`, poi `mvhd`), data nel nome del file (`IMG_20230512_…`, `IMG-20230512-WA…`) e infine dalla data del file.
 - Modelli per le sottocartelle e per i nomi dei file, con i segnaposto `{anno}` `{mese}` `{mese_nome}` `{giorno}` `{ora}` `{minuto}` `{secondo}` `{nome}` `{n}`. Il default `{anno}/{mese_nome}` + `{mese_nome}_{anno}` dà gli stessi nomi del vecchio script.
+- Si può organizzare anche per **etichetta**: `{anno}/{etichetta}` oppure `{anno}/{mese_nome}/{etichetta}`. Le foto senza etichetta vanno in una cartella a scelta (default `Senza etichetta`). Quelle con più etichette vanno nella cartella della prima oppure vengono copiate in ognuna. Prima di organizzare puoi etichettare le foto dell'origine con *Etichetta le foto da organizzare…*.
 - I file si possono spostare o copiare. Nessun file viene mai sovrascritto.
 - I doppioni vengono cercati: sia i file identici sia le foto simili (hash percettivo), anche confrontandoli con quelle già nella destinazione. Per ogni gruppo scegli con le spunte quali tenere, anche più di una. Quelle non tenute restano dove sono oppure finiscono nel Cestino.
 
@@ -15,6 +16,8 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 - **Cartelle**: naviga cartelle e sottocartelle, con copertina e conteggio.
 - **Raccolta**: tutte le foto dalla più recente. Mentre scorri, in alto a destra compare il mese e l'anno della foto in alto a sinistra.
 - **Per data**: albero anni → mesi.
+- **Etichette**: elenco delle etichette con il conteggio. Con Ctrl/⌘ + clic vedi le foto che le hanno tutte insieme; c'è anche la voce "Senza etichetta". Le etichette si possono rinominare (se il nome esiste già vengono unite) ed eliminare.
+- Per **etichettare**, seleziona una o più foto e premi `T`, oppure usa il tasto destro. Funziona anche dal visualizzatore. Il campo si completa da solo con le etichette esistenti. Le etichette restano salvate nei dati dell'app e seguono i file quando HPM li sposta, copia o rinomina. Se sposti i file a mano, vengono ritrovati alla successiva apertura della libreria.
 - Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. C'è anche "Mostra nella cartella".
 - Le miniature e le date vengono salvate in cache, quindi le aperture successive sono immediate.
 

@@ -13,6 +13,7 @@ from . import __version__
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.style import STYLE
+from .ui.tags_ui import Tags
 
 APP_NAME = "Home Photo Manager"
 
@@ -30,8 +31,11 @@ class MainWindow(QMainWindow):
         cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
         os.makedirs(cache_dir, exist_ok=True)
 
-        self.library = LibraryPage(cache_dir, self.settings)
-        self.organize = OrganizePage(self.library.provider, self.settings)
+        # le etichette sono dati dell'utente: non vanno nella cache, che il sistema può svuotare
+        data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        self.tags = Tags(os.path.join(data_dir, "tags.sqlite"), self)
+        self.library = LibraryPage(cache_dir, self.settings, self.tags)
+        self.organize = OrganizePage(self.library.provider, self.settings, self.tags)
         self.library.status.connect(self.statusBar().showMessage)
         self.organize.status.connect(self.statusBar().showMessage)
         self.organize.organized.connect(self._after_organize)
@@ -78,6 +82,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
         self.library.shutdown()
+        self.tags.store.close()
         super().closeEvent(e)
 
 

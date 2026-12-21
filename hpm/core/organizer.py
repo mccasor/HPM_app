@@ -42,6 +42,10 @@ class Options:
     threshold: int = duplicates.SENSITIVITY["molto simili"]
     compare_destination: bool = False
     trash_rejected: bool = False          # False = i file scartati restano dove sono
+    # etichette (segnaposto {etichetta})
+    tag_lookup: Callable[[str], list[str]] | None = None
+    untagged_folder: str = "Senza etichetta"
+    copy_per_tag: bool = False            # True = una copia per ogni etichetta, False = solo la prima
 
 
 @dataclass
@@ -54,6 +58,7 @@ class Analysis:
 class Assignment:
     item: MediaItem
     target: str
+    tag: str = ""
 
 
 @dataclass
@@ -143,18 +148,24 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     taken: set[str] = set()
     out = []
     counter_always = naming.uses_counter(opts.name_template)
+    by_tag = naming.uses_tag(opts.folder_template, opts.name_template)
     for item in sorted(items, key=lambda it: (it.date, it.name)):
-        rel = naming.folder_for(opts.folder_template, item.date, item.name)
-        folder = os.path.join(opts.destination, *rel.split("/")) if rel else opts.destination
-        n = 1 if counter_always else None
-        while True:
-            target = os.path.join(folder, naming.file_name(opts.name_template, item.date, item.name, n))
-            key = os.path.normcase(os.path.abspath(target))
-            if key not in taken and (not os.path.exists(target) or _same_dir(target, item.path)):
-                break
-            n = 1 if n is None else n + 1
-        taken.add(key)
-        out.append(Assignment(item, target))
+        tags = [""]
+        if by_tag:
+            tags = list(opts.tag_lookup(item.path)) if opts.tag_lookup else []
+            tags = (tags if opts.copy_per_tag else tags[:1]) or [opts.untagged_folder or "Senza etichetta"]
+        for tag in tags:
+            rel = naming.folder_for(opts.folder_template, item.date, item.name, tag)
+            folder = os.path.join(opts.destination, *rel.split("/")) if rel else opts.destination
+            n = 1 if counter_always else None
+            while True:
+                target = os.path.join(folder, naming.file_name(opts.name_template, item.date, item.name, n, tag))
+                key = os.path.normcase(os.path.abspath(target))
+                if key not in taken and (not os.path.exists(target) or _same_dir(target, item.path)):
+                    break
+                n = 1 if n is None else n + 1
+            taken.add(key)
+            out.append(Assignment(item, target, tag))
     return out
 
 
@@ -163,7 +174,13 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
     res = Result()
     total = len(assignments) + (len(rejected) if opts.trash_rejected else 0)
     done = 0
+    # con una copia per etichetta lo stesso file ha più destinazioni: si copia in tutte
+    # e si sposta (se richiesto) solo nell'ultima
+    remaining: dict[str, int] = {}
     for a in assignments:
+        remaining[a.item.path] = remaining.get(a.item.path, 0) + 1
+    for a in assignments:
+        remaining[a.item.path] -= 1
         if cancelled and cancelled():
             break
         try:
@@ -171,7 +188,7 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 os.makedirs(os.path.dirname(a.target), exist_ok=True)
                 if os.path.exists(a.target):  # comparso nel frattempo: non sovrascrivere mai
                     raise FileExistsError(a.target)
-                if opts.copy:
+                if opts.copy or remaining[a.item.path] > 0:
                     shutil.copy2(a.item.path, a.target)
                 else:
                     shutil.move(a.item.path, a.target)

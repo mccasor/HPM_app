@@ -70,3 +70,33 @@ def test_destination_inside_source_is_skipped(make_photo, tmp_path):
                              find_duplicates=False)
     names = [i.name for i in organizer.analyze(opts).items]
     assert names == ["a.jpg"]
+
+
+def _tags(mapping):
+    return lambda p: mapping.get(os.path.basename(p), [])
+
+
+def test_organize_by_tag_first_and_untagged(make_photo, tmp_path):
+    make_photo("a.jpg", datetime(2023, 3, 1))
+    make_photo("b.jpg", datetime(2023, 4, 1), color=(1, 2, 3), pattern=True)
+    make_photo("c.jpg", datetime(2023, 5, 1), color=(9, 200, 9), size=(90, 30))
+    opts = _opts(tmp_path, find_duplicates=False, folder_template="{anno}/{etichetta}",
+                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"], "b.jpg": ["Estate"]}),
+                 untagged_folder="Senza etichetta")
+    plan = organizer.plan(opts, organizer.analyze(opts).items)
+    rel = sorted(os.path.relpath(a.target, opts.destination).replace(os.sep, "/") for a in plan)
+    assert rel == ["2023/Estate/Aprile_2023.jpg", "2023/Mare/Marzo_2023.jpg",
+                   "2023/Senza etichetta/Maggio_2023.jpg"]
+
+
+def test_organize_copy_per_tag_with_move(make_photo, tmp_path):
+    make_photo("a.jpg", datetime(2023, 3, 1))
+    opts = _opts(tmp_path, find_duplicates=False, folder_template="{anno}/{mese_nome}/{etichetta}",
+                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"]}), copy_per_tag=True)
+    plan = organizer.plan(opts, organizer.analyze(opts).items)
+    assert len(plan) == 2
+    res = organizer.execute(opts, plan, [])
+    assert not res.errors and len(res.done) == 2
+    dst = tmp_path / "dst" / "2023" / "Marzo"
+    assert os.path.exists(dst / "Mare" / "Marzo_2023.jpg") and os.path.exists(dst / "Estate" / "Marzo_2023.jpg")
+    assert os.listdir(tmp_path / "src") == []  # spostato: l'originale non resta

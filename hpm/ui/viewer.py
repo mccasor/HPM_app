@@ -207,8 +207,9 @@ class VideoPanel(QWidget):
 
 
 class Viewer(QDialog):
-    def __init__(self, entries: list[Entry], index: int, provider=None, parent=None):
+    def __init__(self, entries: list[Entry], index: int, provider=None, parent=None, tags=None):
         super().__init__(parent)
+        self.tags = tags
         self.setObjectName("viewer")
         self.setWindowTitle("Home Photo Manager")
         self.entries, self.index, self.provider = entries, index, provider
@@ -232,6 +233,10 @@ class Viewer(QDialog):
         reveal.clicked.connect(lambda: reveal_in_file_manager(self.current.path))
         open_b = QPushButton("Apri con…")
         open_b.clicked.connect(lambda: open_with_default_app(self.current.path))
+        tag_b = QPushButton("Etichette")
+        tag_b.setToolTip("Etichette della foto (T)")
+        tag_b.clicked.connect(self.edit_tags)
+        tag_b.setVisible(tags is not None)
         close_b = QPushButton("✕")
         close_b.setFixedWidth(40)
         close_b.clicked.connect(self.close)
@@ -241,7 +246,7 @@ class Viewer(QDialog):
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(16)
-        for b in (prev_b, next_b, reveal, open_b, close_b):
+        for b in (prev_b, next_b, tag_b, reveal, open_b, close_b):
             top.addWidget(b)
         top_w = QWidget()
         top_w.setObjectName("viewerBar")
@@ -256,9 +261,12 @@ class Viewer(QDialog):
         for key, fn in ((Qt.Key.Key_Left, lambda: self.step(-1)), (Qt.Key.Key_Right, lambda: self.step(1)),
                         (Qt.Key.Key_Home, lambda: self.go(0)),
                         (Qt.Key.Key_End, lambda: self.go(len(self.entries) - 1)),
-                        (Qt.Key.Key_Space, self._space), (Qt.Key.Key_F, self._toggle_full)):
+                        (Qt.Key.Key_Space, self._space), (Qt.Key.Key_F, self._toggle_full),
+                        (Qt.Key.Key_T, self.edit_tags)):
             QShortcut(QKeySequence(key), self, activated=fn)
         self.resize(1200, 800)
+        if tags is not None:
+            tags.changed.connect(self._update_title)
         self.go(index)
 
     @property
@@ -282,7 +290,7 @@ class Viewer(QDialog):
             return
         self.index = max(0, min(len(self.entries) - 1, i))
         e = self.current
-        self.title.setText(f"{e.name}   ·   {format_date(e.date)}")
+        self._update_title()
         self.counter.setText(f"{self.index + 1} / {len(self.entries)}")
         if self.video:
             self.video.stop()
@@ -313,6 +321,21 @@ class Viewer(QDialog):
                 n = self.entries[j]
                 if not n.is_video and n.path not in self._cache:
                     QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay))
+
+    def _update_title(self):
+        e = self.current
+        text = f"{e.name}   ·   {format_date(e.date)}"
+        if self.tags is not None:
+            names = self.tags.tags_of(e.path)
+            if names:
+                text += "   ·   🏷 " + ", ".join(names)
+        self.title.setText(text)
+
+    def edit_tags(self):
+        if self.tags is None or not self.entries:
+            return
+        from .tags_ui import TagDialog
+        TagDialog(self.tags, [self.current.path], self).exec()
 
     def _on_loaded(self, path: str, img: QImage):
         if img.isNull():

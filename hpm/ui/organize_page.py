@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 
 from ..core import duplicates, naming, organizer
 from .duplicates_dialog import DuplicatesDialog
+from .tags_ui import TagPhotosDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 
@@ -53,9 +54,10 @@ class OrganizePage(QWidget):
     status = Signal(str)
     organized = Signal(str)  # cartella di destinazione, a lavoro finito
 
-    def __init__(self, provider: ThumbnailProvider, settings: QSettings, parent=None):
+    def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
         self.provider = provider
+        self.tags = tags
         self.settings = settings
         self.task: Task | None = None
         self.analysis: organizer.Analysis | None = None
@@ -73,8 +75,8 @@ class OrganizePage(QWidget):
         # nomi
         self.folder_tpl = QComboBox()
         self.folder_tpl.setEditable(True)
-        self.folder_tpl.addItems(["{anno}/{mese_nome}", "{anno}/{mese}-{mese_nome}", "{anno}/{mese}",
-                                  "{anno}", "{anno}-{mese}", ""])
+        self.folder_tpl.addItems(["{anno}/{mese_nome}", "{anno}/{etichetta}", "{anno}/{mese_nome}/{etichetta}",
+                                  "{anno}/{mese}-{mese_nome}", "{anno}/{mese}", "{anno}", "{anno}-{mese}", ""])
         self.name_tpl = QComboBox()
         self.name_tpl.setEditable(True)
         self.name_tpl.addItems(["{mese_nome}_{anno}", "{anno}-{mese}-{giorno}_{ora}{minuto}{secondo}",
@@ -96,6 +98,29 @@ class OrganizePage(QWidget):
         names_l.addLayout(nl)
         names_l.addWidget(help_l)
 
+        # etichette
+        self.untagged = QLineEdit()
+        self.untagged.setPlaceholderText("Senza etichetta")
+        self.multi_tag = QComboBox()
+        self.multi_tag.addItems(["Nella cartella della prima etichetta", "Una copia in ogni cartella di etichetta"])
+        self.tag_btn = QPushButton("Etichetta le foto da organizzare…")
+        self.tag_btn.clicked.connect(self.tag_source)
+        tag_hint = QLabel("Usa <code>{etichetta}</code> nel modello (es. <code>{anno}/{etichetta}</code>) per "
+                          "organizzare per etichetta. Le etichette si assegnano qui oppure nella Libreria.")
+        tag_hint.setObjectName("hint")
+        tag_hint.setWordWrap(True)
+        self.tags_box = QGroupBox("Etichette")
+        box_l = QVBoxLayout(self.tags_box)
+        tl = QFormLayout()
+        tl.addRow("Foto senza etichetta in", self.untagged)
+        tl.addRow("Foto con più etichette", self.multi_tag)
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(self.tag_btn)
+        btn_row.addStretch(1)
+        tl.addRow("", btn_row)
+        box_l.addLayout(tl)
+        box_l.addWidget(tag_hint)
+
         # azione e doppioni
         self.move_rb = QRadioButton("Sposta i file")
         self.copy_rb = QRadioButton("Copia i file (gli originali restano)")
@@ -109,7 +134,7 @@ class OrganizePage(QWidget):
         self.compare_dest = QCheckBox("Confronta anche con le foto già presenti nella destinazione")
         self.rejected_action = QComboBox()
         self.rejected_action.addItems(["Lasciali dove sono (non vengono toccati)", "Spostali nel Cestino"])
-        actions = QGroupBox("3 · Doppioni")
+        actions = QGroupBox("3 · Operazione e doppioni")
         al = QFormLayout(actions)
         row = QHBoxLayout()
         row.addWidget(self.move_rb)
@@ -154,7 +179,7 @@ class OrganizePage(QWidget):
         il.setSpacing(14)
         il.addWidget(title)
         il.addWidget(sub)
-        for w in (folders, names, actions):
+        for w in (folders, names, self.tags_box, actions):
             il.addWidget(w)
         il.addLayout(run_row)
         il.addWidget(self.phase)
@@ -187,6 +212,8 @@ class OrganizePage(QWidget):
         self.sensitivity.setCurrentIndex(int(s.value("org/sensitivity", 1)))
         self.compare_dest.setChecked(s.value("org/compare_dest", True, type=bool))
         self.rejected_action.setCurrentIndex(int(s.value("org/rejected", 0)))
+        self.untagged.setText(s.value("org/untagged", "Senza etichetta"))
+        self.multi_tag.setCurrentIndex(int(s.value("org/multi_tag", 0)))
 
     def _save_settings(self):
         s = self.settings
@@ -200,15 +227,23 @@ class OrganizePage(QWidget):
         s.setValue("org/sensitivity", self.sensitivity.currentIndex())
         s.setValue("org/compare_dest", self.compare_dest.isChecked())
         s.setValue("org/rejected", self.rejected_action.currentIndex())
+        s.setValue("org/untagged", self.untagged.text())
+        s.setValue("org/multi_tag", self.multi_tag.currentIndex())
 
     def _sync_enabled(self):
         on = self.find_dups.isChecked()
         for w in (self.sensitivity, self.compare_dest, self.rejected_action):
             w.setEnabled(on)
 
+    def _uses_tag(self) -> bool:
+        return naming.uses_tag(self.folder_tpl.currentText(), self.name_tpl.currentText())
+
     def _update_preview(self):
         dt = datetime(2024, 3, 9, 14, 5, 59)
         ftpl, ntpl = self.folder_tpl.currentText(), self.name_tpl.currentText()
+        uses_tag = naming.uses_tag(ftpl, ntpl)
+        self.untagged.setEnabled(uses_tag)
+        self.multi_tag.setEnabled(uses_tag)
         try:
             if ftpl.strip():
                 naming.validate(ftpl, allow_slash=True)
@@ -216,11 +251,12 @@ class OrganizePage(QWidget):
         except naming.TemplateError as e:
             self.preview.setText(f"<span style='color:#ff8a80'>{e}</span>")
             return False
-        folder = naming.folder_for(ftpl, dt, "IMG_4821.HEIC")
-        first = naming.file_name(ntpl, dt, "IMG_4821.HEIC", 1 if naming.uses_counter(ntpl) else None)
-        second = naming.file_name(ntpl, dt, "IMG_4822.HEIC", 2 if naming.uses_counter(ntpl) else 1)
+        folder = naming.folder_for(ftpl, dt, "IMG_4821.HEIC", "Mare")
+        first = naming.file_name(ntpl, dt, "IMG_4821.HEIC", 1 if naming.uses_counter(ntpl) else None, "Mare")
+        second = naming.file_name(ntpl, dt, "IMG_4822.HEIC", 2 if naming.uses_counter(ntpl) else 1, "Mare")
         prefix = f"{folder}/" if folder else ""
-        self.preview.setText(f"<b>{prefix}{first}</b> &nbsp;·&nbsp; poi {prefix}{second}")
+        extra = " &nbsp;(con l'etichetta «Mare»)" if uses_tag else ""
+        self.preview.setText(f"<b>{prefix}{first}</b> &nbsp;·&nbsp; poi {prefix}{second}{extra}")
         return True
 
     def options(self) -> organizer.Options:
@@ -235,6 +271,9 @@ class OrganizePage(QWidget):
             threshold=SENSITIVITY_LABELS[self.sensitivity.currentIndex()][1],
             compare_destination=self.compare_dest.isChecked(),
             trash_rejected=self.rejected_action.currentIndex() == 1,
+            tag_lookup=self.tags.tags_of,
+            untagged_folder=self.untagged.text().strip() or "Senza etichetta",
+            copy_per_tag=self.multi_tag.currentIndex() == 1,
         )
 
     # --- flusso ---------------------------------------------------------
@@ -301,6 +340,21 @@ class OrganizePage(QWidget):
             rejected = dlg.rejected_paths()
         rejected_set = set(rejected)
         to_import = [it for it in an.items if it.path not in rejected_set]
+        if self._uses_tag():
+            untagged = sum(1 for it in to_import if not self.tags.tags_of(it.path))
+            if untagged:
+                box = QMessageBox(QMessageBox.Icon.Question, "Foto senza etichetta",
+                                  f"{untagged} foto su {len(to_import)} non hanno etichette e finiranno in "
+                                  f"«{opts.untagged_folder}».\nVuoi etichettarle adesso?", parent=self)
+                now = box.addButton("Etichetta adesso", QMessageBox.ButtonRole.AcceptRole)
+                box.addButton("Continua così", QMessageBox.ButtonRole.DestructiveRole)
+                cancel = box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if box.clickedButton() is cancel:
+                    self.phase.setText("Operazione annullata.")
+                    return
+                if box.clickedButton() is now:
+                    self._tag_items(to_import)
         try:
             assignments = organizer.plan(opts, to_import)
         except naming.TemplateError as e:
@@ -308,7 +362,10 @@ class OrganizePage(QWidget):
             return
 
         verb = "copiati" if opts.copy else "spostati"
-        msg = f"{len(assignments)} file verranno {verb} in:\n{opts.destination}"
+        n_files = len({a.item.path for a in assignments})
+        msg = f"{n_files} file verranno {verb} in:\n{opts.destination}"
+        if len(assignments) > n_files:
+            msg += f"\n(in tutto {len(assignments)} copie, una per ogni etichetta)"
         if rejected:
             where = "spostati nel Cestino" if opts.trash_rejected else "lasciati dove sono"
             msg += f"\n\n{len(rejected)} doppioni non tenuti verranno {where}."
@@ -326,10 +383,61 @@ class OrganizePage(QWidget):
         self.task.cancelled_sig.connect(self._cancelled)
         self.task.start()
 
+    def _tag_items(self, items):
+        from ..core.library import Entry
+        entries = []
+        for it in sorted(items, key=lambda i: i.date, reverse=True):
+            try:
+                entries.append(Entry(it.path, it.date, os.path.getmtime(it.path)))
+            except OSError:
+                pass
+        TagPhotosDialog(self.tags, self.provider, entries, "Etichetta le foto da organizzare", self.window()).exec()
+
+    def tag_source(self):
+        src = self.source.text()
+        if not os.path.isdir(src):
+            QMessageBox.warning(self, "Home Photo Manager", "Scegli prima la cartella di origine.")
+            return
+        recursive = self.recursive.isChecked()
+
+        def work(task):
+            from ..core.media import iter_media, media_date
+            paths = list(iter_media(src, recursive))
+            out = []
+            for i, p in enumerate(paths):
+                if task.is_cancelled():
+                    break
+                out.append(organizer.MediaItem(p, media_date(p), os.path.getsize(p)))
+                task.report("Lettura delle foto", i + 1, len(paths))
+            return out
+
+        self._busy(True)
+        self.task = Task(work)
+        self.task.progress.connect(self._on_progress)
+        self.task.finished.connect(lambda items: (self._busy(False), self.phase.setText(""),
+                                                  self._tag_items(items)))
+        self.task.failed.connect(self._failed)
+        self.task.cancelled_sig.connect(self._cancelled)
+        self.task.start()
+
+    def _update_tags_after(self, opts: organizer.Options, res: organizer.Result):
+        """Le etichette seguono i file: copiate sulle nuove posizioni e tolte dai file spariti."""
+        pairs = [(a.item.path, a.target) for a in res.done]
+        if pairs:
+            self.tags.copy_tags(pairs)
+        gone = {src for src, _ in pairs if not os.path.exists(src)}
+        if opts.trash_rejected:
+            gone |= {p for p in res.rejected if not os.path.exists(p)}
+        if gone:
+            self.tags.forget(gone)
+
     def _done(self, opts: organizer.Options, res: organizer.Result):
         self._busy(False)
+        self._update_tags_after(opts, res)
         lines = [f"{os.path.basename(a.item.path)}  →  {os.path.relpath(a.target, opts.destination)}"
                  for a in res.done]
+        # più destinazioni per lo stesso file (una copia per etichetta)
+        n_files = len({a.item.path for a in res.done})
         if res.rejected:
             action = "nel Cestino" if opts.trash_rejected else "non toccati"
             lines.append("")
@@ -340,7 +448,9 @@ class OrganizePage(QWidget):
             lines.append("Errori:")
             lines += [f"  {p}: {e}" for p, e in res.errors]
         self.log.setPlainText("\n".join(lines))
-        summary = f"Fatto: {len(res.done)} file organizzati"
+        summary = f"Fatto: {n_files} file organizzati"
+        if len(res.done) > n_files:
+            summary += f" ({len(res.done)} copie per etichetta)"
         if res.errors:
             summary += f", {len(res.errors)} errori"
         self.phase.setText(summary + ".")
