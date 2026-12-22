@@ -5,14 +5,20 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QStackedWidget,
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from ..core.library import Entry
 from ..core.media import MONTH_NAMES
+from ..core.rotate import RotateError, can_rotate
+from ..core.rotate import rotate as rotate_file
+from .icons import heart_icon, rotate_icon
 from .widgets import run_modal
+
+ROT_LEFT_KEY = "⌘R" if sys.platform == "darwin" else "Ctrl+R"
+ROT_RIGHT_KEY = "⌥⌘R" if sys.platform == "darwin" else "Ctrl+Alt+R"
 
 
 def pil_to_qimage(img) -> QImage:
@@ -22,14 +28,12 @@ def pil_to_qimage(img) -> QImage:
 
 
 def load_full_image(path: str, max_side: int = 6000) -> QImage:
-    from PIL import Image, ImageOps
-    from ..core import media  # noqa: F401 - registra il supporto HEIC
-    with Image.open(path) as img:
-        img.draft("RGB", (max_side, max_side))
-        img = ImageOps.exif_transpose(img)
-        if max(img.size) > max_side:
-            img.thumbnail((max_side, max_side), Image.LANCZOS)
-        return pil_to_qimage(img)
+    from PIL import Image
+    from ..core.media import load_oriented  # registra anche il supporto HEIC
+    img = load_oriented(path, "RGB", (max_side, max_side))
+    if max(img.size) > max_side:
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+    return pil_to_qimage(img)
 
 
 def reveal_in_file_manager(path: str):
@@ -47,6 +51,14 @@ def open_with_default_app(path: str):
 
 def format_date(dt) -> str:
     return f"{dt.day} {MONTH_NAMES[dt.month].lower()} {dt.year}, {dt:%H:%M}"
+
+
+class _FileEvents(QObject):
+    """Avvisa le altre viste quando il visualizzatore modifica un file (es. lo ruota)."""
+    changed = Signal(str)
+
+
+file_events = _FileEvents()
 
 
 class _Loader(QObject):
@@ -252,6 +264,21 @@ class Viewer(QDialog):
         tag_b.setToolTip("Etichette della foto (T)")
         tag_b.clicked.connect(self.edit_tags)
         tag_b.setVisible(tags is not None)
+        self.fav_b = QPushButton()
+        self.fav_b.setObjectName("iconBtn")
+        self.fav_b.setFixedSize(28, 28)
+        self.fav_b.setIconSize(QSize(16, 16))
+        self.fav_b.clicked.connect(self.toggle_favorite)
+        self.fav_b.setVisible(tags is not None)
+        self.rot_l, self.rot_r = QPushButton(), QPushButton()
+        for b, cw, tip in ((self.rot_l, False, f"Ruota a sinistra ({ROT_LEFT_KEY})"),
+                           (self.rot_r, True, f"Ruota a destra ({ROT_RIGHT_KEY})")):
+            b.setObjectName("iconBtn")
+            b.setFixedSize(28, 28)
+            b.setIcon(rotate_icon(cw))
+            b.setIconSize(QSize(16, 16))
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, cw=cw: self.rotate(cw))
         reveal.setToolTip("Apre la cartella che contiene il file")
         open_b.setToolTip("Apre il file con l'app predefinita del sistema")
 
@@ -260,7 +287,7 @@ class Viewer(QDialog):
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(8)
-        for b in (prev_b, next_b, tag_b, reveal, open_b):
+        for b in (prev_b, next_b, self.fav_b, self.rot_l, self.rot_r, tag_b, reveal, open_b):
             # senza focus: frecce, Spazio e T restano alle scorciatoie del visore, nessun bottone le "ruba"
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
@@ -278,7 +305,8 @@ class Viewer(QDialog):
                         (Qt.Key.Key_Home, lambda: self.go(0)),
                         (Qt.Key.Key_End, lambda: self.go(len(self.entries) - 1)),
                         (Qt.Key.Key_Space, self._space), (Qt.Key.Key_F, self._toggle_full),
-                        (Qt.Key.Key_T, self.edit_tags)):
+                        (Qt.Key.Key_T, self.edit_tags), (Qt.Key.Key_Period, self.toggle_favorite),
+                        ("Ctrl+R", lambda: self.rotate(False)), ("Ctrl+Alt+R", lambda: self.rotate(True))):
             QShortcut(QKeySequence(key), self, activated=fn)
         self.resize(1200, 800)
         if tags is not None:
@@ -338,8 +366,43 @@ class Viewer(QDialog):
                 self.relay.pending.add(n.path)
                 QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay), 1 if n is e else 0)
 
+    def toggle_favorite(self):
+        if self.tags is None or not self.entries:
+            return
+        self.tags.toggle_favorite([self.current.path])
+
+    def rotate(self, clockwise: bool):
+        if not self.entries:
+            return
+        e = self.current
+        if not can_rotate(e.path):
+            return
+        try:
+            rotate_file(e.path, clockwise)
+            mtime = os.path.getmtime(e.path)
+        except (OSError, RotateError, ValueError) as err:
+            QMessageBox.warning(self, "Ruota", f"Impossibile ruotare la foto:\n{err}")
+            return
+        new = Entry(e.path, e.date, mtime)
+        self.entries[self.index] = new
+        self._cache.pop(e.path, None)
+        self.relay.pending.discard(e.path)
+        if self.provider is not None:
+            self.provider.invalidate(e.path)
+        if self.tags is not None:
+            self.tags.store.refresh_fingerprints([e.path])
+        file_events.changed.emit(e.path)
+        self.go(self.index)
+
     def _update_title(self):
         e = self.current
+        if self.tags is not None:
+            fav = self.tags.is_favorite(e.path)
+            self.fav_b.setIcon(heart_icon(fav))
+            self.fav_b.setToolTip(("Togli dai Preferiti" if fav else "Aggiungi ai Preferiti") + " (.)")
+        rotatable = can_rotate(e.path)
+        for b in (self.rot_l, self.rot_r):
+            b.setEnabled(rotatable)
         text = f"{e.name}   ·   {format_date(e.date)}"
         if self.tags is not None:
             names = self.tags.tags_of(e.path)

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QComp
                                QVBoxLayout, QWidget)
 
 from ..core import faces as fc
+from ..core.tags import clean_name
 from .tags_ui import Tags
 from .tasks import Task
 from .widgets import run_modal, segmented
@@ -56,8 +57,14 @@ class FaceService(QObject):
         self.tags.add(keys, self.store.person(pid).label)
         self.changed.emit()
 
+    def reserved_names(self) -> set[str]:
+        """Nomi delle etichette normali (non di persone): una persona non li prende mai, così
+        eliminare o rinominare una persona non tocca le etichette messe a mano."""
+        persons = {p.label.casefold() for p in self.store.persons()}
+        return {n for n in self.tags.all_names() if n.casefold() not in persons}
+
     def assign_new(self, face_ids, name: str) -> fc.Person:
-        p = self.store.create_person(name)
+        p = self.store.create_person(name, self.reserved_names())
         self.assign(face_ids, p.id)
         return p
 
@@ -74,7 +81,7 @@ class FaceService(QObject):
         self.assign(face_ids, pid)
 
     def rename(self, pid: int, name: str):
-        old, new = self.store.rename_person(pid, name)
+        old, new = self.store.rename_person(pid, name, self.reserved_names())
         if old != new:
             self.tags.rename(old, new)
         self.changed.emit()
@@ -174,7 +181,7 @@ class ChoosePersonDialog(QDialog):
             b.setObjectName("choice")
             b.clicked.connect(lambda _=False, pid=p.id: self._pick(pid))
             lay.addWidget(b)
-        new_b = QPushButton(f"  Crea una nuova persona «{store.next_label(name)}»")
+        new_b = QPushButton(f"  Crea una nuova persona «{store.next_label(name, service.reserved_names())}»")
         new_b.setObjectName("choice")
         new_b.clicked.connect(self._new)
         lay.addWidget(new_b)
@@ -196,7 +203,7 @@ class ChoosePersonDialog(QDialog):
 
 def ask_and_assign(service: FaceService, face_ids: list[int], name: str, parent) -> bool:
     """Assegna i volti a `name` chiedendo cosa fare se il nome esiste già."""
-    name = " ".join(name.split())
+    name = clean_name(name)
     if not name or not face_ids:
         return False
     if not service.store.persons_named(name):
@@ -369,7 +376,7 @@ class PersonDialog(QDialog):
     def _rename(self):
         p = self.service.store.person(self.pid)
         name, ok = QInputDialog.getText(self, "Rinomina", "Nuovo nome:", text=p.name)
-        name = " ".join(name.split())
+        name = clean_name(name)
         if not ok or not name or name == p.name:
             return
         same = [q for q in self.service.store.persons_named(name) if q.id != self.pid]

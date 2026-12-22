@@ -11,20 +11,22 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QF
                                QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ..core.library import DateCache, Entry, group_by_month, move_to_trash, scan_library
+from ..core.fsutil import move_to_trash
+from ..core.library import DateCache, Entry, group_by_month, scan_library
 from ..core.media import MONTH_NAMES
+from ..core.tags import FAVORITE, clean_name
 from ..core.private import is_private, make_private, make_public, private_dir
 from .grid import FolderItem, MediaGrid
-from .icons import large_photo_icon, small_photo_icon, tag_icon
+from .icons import heart_icon, large_photo_icon, people_icon, small_photo_icon, tag_icon
 from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
-from .viewer import Viewer, open_with_default_app, reveal_in_file_manager
+from .viewer import Viewer, file_events, open_with_default_app, reveal_in_file_manager
 from .widgets import ElidedLabel, run_modal, segmented
 
 
 # il tasto per il cestino come lo chiama la tastiera: «delete» (⌫) sui Mac, Canc altrove
-DEL_KEY = "⌫" if sys.platform == "darwin" else "Canc"
+DEL_KEY = "⌘⌫" if sys.platform == "darwin" else "Canc"
 
 
 def trash_icon(px: int = 36) -> QIcon:
@@ -133,6 +135,7 @@ class LibraryPage(QWidget):
         super().__init__(parent)
         self.settings = settings
         self.tags = tags
+        self.faces = None  # FaceService, impostato dalla finestra principale
         self.provider = ThumbnailProvider(os.path.join(cache_dir, "thumbs"), self)
         self.dates = DateCache(os.path.join(cache_dir, "dates.sqlite"))
         self.root = ""
@@ -272,6 +275,7 @@ class LibraryPage(QWidget):
         tsplit.setStretchFactor(1, 1)
         tsplit.setSizes([240, 900])
         tags.changed.connect(self._fill_tags)
+        file_events.changed.connect(self._file_changed)
 
         self.empty = QLabel("Scegli una cartella per vedere le tue foto")
         self.empty.setObjectName("emptyHint")
@@ -306,6 +310,10 @@ class LibraryPage(QWidget):
         tag_b.clicked.connect(lambda: self.edit_selected_tags())
         open_b = QPushButton("Apri")
         open_b.clicked.connect(self._open_selected)
+        fav_b = QPushButton("Preferiti")
+        fav_b.setIcon(heart_icon())
+        fav_b.setToolTip("Aggiunge le foto ai Preferiti, o le toglie se lo sono già (.)")
+        fav_b.clicked.connect(lambda: self.toggle_favorite())
         self.private_b = QPushButton("Sposta in private")
         self.private_b.setToolTip("Sposta le foto nella cartella «private»: non compariranno in Raccolta, "
                                   "Per data ed Etichette. Le vedi solo aprendo la cartella in Cartelle.")
@@ -319,7 +327,7 @@ class LibraryPage(QWidget):
         l.setContentsMargins(16, 6, 16, 6)
         l.addWidget(self.sel_count)
         l.addSpacing(8)
-        for b in (open_b, tag_b, self.private_b, trash_b):
+        for b in (open_b, fav_b, tag_b, self.private_b, trash_b):
             b.setProperty("compact", True)
             l.addWidget(b)
         l.addStretch(1)
@@ -347,7 +355,18 @@ class LibraryPage(QWidget):
                       context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), g, activated=g.clearSelection,
                   context=Qt.ShortcutContext.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key.Key_Period), g, activated=lambda g=g: self.toggle_favorite(g),
+                  context=Qt.ShortcutContext.WidgetShortcut)
         return g
+
+    def toggle_favorite(self, grid: MediaGrid | None = None):
+        """Aggiunge le foto selezionate ai Preferiti (o le toglie se lo sono già tutte)."""
+        sel = (grid or self.current_grid()).selected_entries()
+        if not sel:
+            return
+        now = self.tags.toggle_favorite([e.path for e in sel])
+        what = "1 foto" if len(sel) == 1 else f"{len(sel)} foto"
+        self.status.emit(f"{what} {'aggiunte ai' if now else 'tolte dai'} Preferiti")
 
     def _grids(self):
         return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid)
@@ -479,6 +498,28 @@ class LibraryPage(QWidget):
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._update_trash()
+
+    def _file_changed(self, path: str):
+        """Un file è stato modificato (es. ruotato nel visualizzatore): aggiorna la sua voce,
+        così la miniatura viene rifatta."""
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return
+        self.provider.invalidate(path)
+        old = next((e for e in self.entries if e.path == path), None)
+        if old is None:
+            return
+        new = Entry(path, old.date, mtime)
+        self.entries = [new if e.path == path else e for e in self.entries]
+        self.public = [new if e.path == path else e for e in self.public]
+        self.index = FolderIndex(self.root, self.entries)
+        for g in (self.all_grid, self.date_grid, self.tag_grid):
+            g.model_.replace_entries({path: new})
+        bar = self.folder_grid.verticalScrollBar()
+        pos = bar.value()
+        self.folder_grid.model_.set_items(self.index.items_in(self.folder))
+        bar.setValue(pos)
 
     def _on_zoom(self, v: int):
         self.settings.setValue("thumb_size", v)
@@ -649,8 +690,10 @@ class LibraryPage(QWidget):
         none_item = QListWidgetItem(QIcon(blank), f"Senza etichetta   ({untagged})")
         none_item.setData(Qt.ItemDataRole.UserRole, "")
         self.tag_list.addItem(none_item)
-        for name in sorted(counts, key=str.casefold):
-            it = QListWidgetItem(tag_icon(), f"{name}   ({counts[name]})")
+        persons = {p.label.casefold() for p in self.faces.store.persons()} if self.faces is not None else set()
+        for name in sorted(counts, key=lambda n: (n != FAVORITE, n.casefold())):
+            icon = heart_icon() if name == FAVORITE else people_icon() if name.casefold() in persons else tag_icon()
+            it = QListWidgetItem(icon, f"{name}   ({counts[name]})")
             it.setData(Qt.ItemDataRole.UserRole, name)
             self.tag_list.addItem(it)
             it.setSelected(name in selected)
@@ -698,13 +741,23 @@ class LibraryPage(QWidget):
             return None
         return names[0]
 
+    def _person_of_tag(self, name: str):
+        """La persona (in Persone) che usa questa etichetta, se c'è."""
+        return self.faces.store.person_by_label(name) if self.faces is not None else None
+
     def _rename_tag(self):
         old = self._one_selected_tag()
         if not old:
             return
-        new, ok = QInputDialog.getText(self, "Rinomina etichetta", "Nuovo nome:", text=old)
-        new = " ".join(new.split())
+        person = self._person_of_tag(old)
+        title = "Rinomina persona" if person else "Rinomina etichetta"
+        new, ok = QInputDialog.getText(self, title, "Nuovo nome:", text=old)
+        new = clean_name(new)
         if not ok or not new or new == old:
+            return
+        if person:
+            # è l'etichetta di una persona: si rinomina la persona, che aggiorna l'etichetta
+            self.faces.rename(person.id, new)
             return
         existing = next((n for n in self.tags.all_names() if n.casefold() == new.casefold()), None)
         if existing and existing.casefold() != old.casefold():
@@ -719,6 +772,16 @@ class LibraryPage(QWidget):
         if not name:
             return
         n = len(self.tags.paths_with([name]))
+        person = self._person_of_tag(name)
+        if person:
+            if QMessageBox.question(
+                    self, "Eliminare la persona?",
+                    f"«{name}» è l'etichetta di una persona riconosciuta in Persone.\n"
+                    f"Eliminandola elimini anche la persona: i suoi volti tornano da identificare e "
+                    f"l'etichetta viene tolta da {n} foto. Le foto non vengono toccate.") \
+                    == QMessageBox.StandardButton.Yes:
+                self.faces.delete_person(person.id)
+            return
         if QMessageBox.question(self, "Eliminare l'etichetta?",
                                 f"Eliminare «{name}» da {n} foto?\nLe foto non vengono toccate.") \
                 == QMessageBox.StandardButton.Yes:
@@ -750,6 +813,9 @@ class LibraryPage(QWidget):
                 grid.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             n = len(grid.selected_entries())
             menu.addAction("Apri", lambda: self._activate(grid, it))
+            fav = all(self.tags.is_favorite(e.path) for e in grid.selected_entries())
+            menu.addAction(heart_icon(not fav), ("Togli dai Preferiti" if fav else "Aggiungi ai Preferiti") + "  (.)",
+                           lambda: self.toggle_favorite(grid))
             menu.addAction(f"Etichette…  (T)" if n == 1 else f"Etichette di {n} foto…  (T)",
                            lambda: self.edit_selected_tags(grid))
             menu.addSeparator()
@@ -770,11 +836,10 @@ class LibraryPage(QWidget):
         menu.exec(grid.viewport().mapToGlobal(pos))
 
     def keyPressEvent(self, e):
-        # sui Mac il tasto «delete» e' Backspace: con foto selezionate le sposta nel cestino,
-        # altrimenti (in Cartelle) torna alla cartella superiore
-        if e.key() == Qt.Key.Key_Backspace and self.current_grid().selected_entries():
-            self.delete_selected()
-        elif e.key() == Qt.Key.Key_Backspace and self.stack.currentIndex() == 0 and self.folder != self.root:
+        # Backspace (da solo) torna alla cartella superiore in Cartelle; per il cestino serve ⌘⌫ o Canc,
+        # così un tasto premuto per sbaglio non sposta mai foto nel cestino
+        if (e.key() == Qt.Key.Key_Backspace and e.modifiers() == Qt.KeyboardModifier.NoModifier
+                and self.stack.currentIndex() == 0 and self.folder != self.root):
             self.open_folder(os.path.dirname(self.folder))
         else:
             super().keyPressEvent(e)

@@ -74,5 +74,5 @@ def test_organizer_skips_excluded_folder(tmp_path, monkeypatch):
     _touch(os.path.join(root, "2024", "a.jpg"))
     _touch(os.path.join(root, "private", "b.jpg"))
     monkeypatch.setattr(organizer, "media_date", lambda p: __import__("datetime").datetime(2024, 1, 1))
-    items = organizer._scan(root, True, False, None, None, None, "", (private_dir(root),))
+    items = organizer.scan(root, True, False, None, None, None, "", (private_dir(root),))
     assert [os.path.basename(i.path) for i in items] == ["a.jpg"]

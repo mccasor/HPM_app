@@ -497,16 +497,8 @@ class OrganizePage(QWidget):
         exclude = self._private_dirs()
 
         def work(task):
-            from ..core.media import iter_media, media_date
-            paths = [p for p in iter_media(src, recursive)
-                     if not any(organizer._inside(p, x) for x in exclude)]
-            out = []
-            for i, p in enumerate(paths):
-                if task.is_cancelled():
-                    break
-                out.append(organizer.MediaItem(p, media_date(p), os.path.getsize(p)))
-                task.report("Lettura delle foto", i + 1, len(paths))
-            return out
+            return organizer.scan(src, recursive, False, None, task.report, task.is_cancelled,
+                                  "Lettura delle foto", tuple(exclude))
 
         self._busy(True)
         self.task = Task(work)

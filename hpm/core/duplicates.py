@@ -5,9 +5,9 @@ import hashlib
 import os
 from typing import Callable, Iterable, Sequence
 
-from PIL import Image, ImageOps
+from PIL import Image
 
-from .media import is_image
+from .media import is_image, load_oriented
 
 # Soglie di distanza di Hamming sul dHash a 64 bit
 SENSITIVITY = {
@@ -33,10 +33,8 @@ def dhash(path: str, size: int = 8) -> int | None:
     if not is_image(path):
         return None
     try:
-        with Image.open(path) as img:
-            img.draft("L", (size * 16, size * 16))  # decodifica JPEG ridotta: molto più veloce
-            img = ImageOps.exif_transpose(img).convert("L").resize((size + 1, size), Image.LANCZOS)
-            px = img.load()
+        img = load_oriented(path, "L", (size * 16, size * 16))  # decodifica JPEG ridotta: più veloce
+        px = img.convert("L").resize((size + 1, size), Image.LANCZOS).load()
     except Exception:
         return None
     value = 0
@@ -85,7 +83,9 @@ class _BKTree:
         return out
 
 
-class _UnionFind:
+class UnionFind:
+    """Insiemi disgiunti: unisce gli elementi simili in gruppi."""
+
     def __init__(self, n: int):
         self.parent = list(range(n))
 
@@ -99,6 +99,13 @@ class _UnionFind:
         ra, rb = self.find(a), self.find(b)
         if ra != rb:
             self.parent[max(ra, rb)] = min(ra, rb)
+
+    def groups(self) -> list[list[int]]:
+        """Gruppi di indici, nell'ordine del primo elemento."""
+        out: dict[int, list[int]] = {}
+        for i in range(len(self.parent)):
+            out.setdefault(self.find(i), []).append(i)
+        return list(out.values())
 
 
 def group_similar(
@@ -115,7 +122,7 @@ def group_similar(
     (percorso -> (content_hash, dhash)) e viene riempito con quelli nuovi.
     """
     n = len(paths)
-    uf = _UnionFind(n)
+    uf = UnionFind(n)
     by_content: dict[tuple[int, str], int] = {}
     tree = _BKTree()
     hashes = hashes if hashes is not None else {}
@@ -146,10 +153,7 @@ def group_similar(
         if progress:
             progress(i + 1, n)
 
-    groups: dict[int, list[int]] = {}
-    for i in range(n):
-        groups.setdefault(uf.find(i), []).append(i)
-    return [g for g in groups.values() if len(g) > 1]
+    return [g for g in uf.groups() if len(g) > 1]
 
 
 def best_index(infos: Iterable[tuple[int, int, int]]) -> int:

@@ -8,8 +8,13 @@ import sqlite3
 import sys
 import threading
 from dataclasses import dataclass
+from typing import Iterable
 
 import numpy as np
+
+from .duplicates import UnionFind
+from .fsutil import path_key
+from .tags import clean_name
 
 EMB_DIM = 128
 DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
@@ -58,13 +63,11 @@ class FaceEngine:
         self.recognizer = cv2.FaceRecognizerSF.create(os.path.join(d, RECOGNIZER_FILE), "")
 
     def analyze(self, path: str) -> list[Detection]:
-        from PIL import Image, ImageOps
-        from . import media  # noqa: F401 - registra il supporto HEIC
+        from PIL import Image
+        from .media import load_oriented  # registra anche il supporto HEIC
         try:
-            with Image.open(path) as img:
-                img.draft("RGB", (MAX_SIDE * 2, MAX_SIDE * 2))
-                img = ImageOps.exif_transpose(img).convert("RGB")
-                img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
+            img = load_oriented(path, "RGB", (MAX_SIDE * 2, MAX_SIDE * 2)).convert("RGB")
+            img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
         except Exception:
             return []
         rgb = np.asarray(img)
@@ -130,7 +133,7 @@ class FaceStore:
 
     @staticmethod
     def key(path: str) -> str:
-        return os.path.normcase(os.path.abspath(path))
+        return path_key(path)
 
     def crop_path(self, face_id: int) -> str:
         return os.path.join(self.crops_dir, f"{face_id}.jpg")
@@ -205,26 +208,15 @@ class FaceStore:
         """Volti senza nome (e non ignorati) raggruppati per somiglianza, dal gruppo più grande."""
         ids, _, embs = self._embeddings("person IS NULL AND ignored = 0")
         n = len(ids)
-        parent = list(range(n))
-
-        def find(i):
-            while parent[i] != i:
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            return i
-
+        uf = UnionFind(n)
         block = 1024
         for start in range(0, n, block):
             sims = embs[start:start + block] @ embs.T
             rows, cols = np.nonzero(sims >= threshold)
             for r, c in zip(rows, cols):
-                a, b = find(start + int(r)), find(int(c))
-                if a != b:
-                    parent[max(a, b)] = min(a, b)
-        groups: dict[int, list[int]] = {}
-        for i in range(n):
-            groups.setdefault(find(i), []).append(ids[i])
-        return sorted(groups.values(), key=lambda g: (-len(g), g[0]))
+                uf.union(start + int(r), int(c))
+        groups = [[ids[i] for i in g] for g in uf.groups()]
+        return sorted(groups, key=lambda g: (-len(g), g[0]))
 
     # --- persone --------------------------------------------------------------
     def _person(self, row) -> Person:
@@ -247,15 +239,21 @@ class FaceStore:
             row = self._db.execute("SELECT id, name, label, cover FROM persons WHERE id = ?", (pid,)).fetchone()
             return self._person(row) if row else None
 
+    def person_by_label(self, label: str) -> Person | None:
+        label = clean_name(label).casefold()
+        return next((p for p in self.persons() if p.label.casefold() == label), None)
+
     def persons_named(self, name: str) -> list[Person]:
-        name = " ".join(name.split()).casefold()
+        name = clean_name(name).casefold()
         return [p for p in self.persons() if p.name.casefold() == name]
 
-    def next_label(self, name: str) -> str:
-        """`name` se libero, altrimenti name_1, name_2, ... (il primo numero libero)."""
-        name = " ".join(name.split())
+    def next_label(self, name: str, reserved: Iterable[str] = ()) -> str:
+        """`name` se libero, altrimenti name_1, name_2, ... (il primo numero libero). `reserved` sono
+        nomi già usati da etichette normali: una persona non prende mai il nome di un'etichetta."""
+        name = clean_name(name)
         with self._lock:
             taken = {r[0].casefold() for r in self._db.execute("SELECT label FROM persons")}
+        taken |= {r.casefold() for r in reserved}
         if name.casefold() not in taken:
             return name
         n = 1
@@ -263,10 +261,10 @@ class FaceStore:
             n += 1
         return f"{name}_{n}"
 
-    def create_person(self, name: str) -> Person:
-        name = " ".join(name.split())
+    def create_person(self, name: str, reserved: Iterable[str] = ()) -> Person:
+        name = clean_name(name)
         with self._lock:
-            label = self.next_label(name)
+            label = self.next_label(name, reserved)
             cur = self._db.execute("INSERT INTO persons(name, label) VALUES (?, ?)", (name, label))
             self._db.commit()
             return self.person(cur.lastrowid)
@@ -276,12 +274,13 @@ class FaceStore:
             self._db.execute("UPDATE persons SET cover = ? WHERE id = ?", (face_id, pid))
             self._db.commit()
 
-    def rename_person(self, pid: int, new_name: str) -> tuple[str, str]:
+    def rename_person(self, pid: int, new_name: str, reserved: Iterable[str] = ()) -> tuple[str, str]:
         """Rinomina; restituisce (etichetta vecchia, etichetta nuova)."""
-        new_name = " ".join(new_name.split())
+        new_name = clean_name(new_name)
         with self._lock:
             old = self.person(pid)
-            label = old.label if old.label.casefold() == new_name.casefold() else self.next_label(new_name)
+            label = old.label if old.label.casefold() == new_name.casefold() else \
+                self.next_label(new_name, reserved)
             self._db.execute("UPDATE persons SET name = ?, label = ? WHERE id = ?", (new_name, label, pid))
             self._db.commit()
             return old.label, label

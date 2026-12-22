@@ -40,7 +40,8 @@ def test_move_to_trash_reports_failures(tmp_path, monkeypatch):
         sent.append(p)
         os.remove(p)
 
-    monkeypatch.setattr(library, "_send2trash", fake_trash)
-    done, failed = library.move_to_trash([str(a), str(b), str(tmp_path / "manca.jpg")])
+    from hpm.core import fsutil
+    monkeypatch.setattr(fsutil, "_send2trash", fake_trash)
+    done, failed = fsutil.move_to_trash([str(a), str(b), str(tmp_path / "manca.jpg")])
     assert done == [str(a)] and not a.exists() and b.exists()
     assert [os.path.basename(p) for p, _ in failed] == ["b.jpg", "manca.jpg"]

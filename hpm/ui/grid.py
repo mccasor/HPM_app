@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QGraphicsOpacityEffect, QLabel
 
 from ..core.library import Entry
 from ..core.media import month_label
+from ..core.tags import FAVORITE
+from .icons import heart_path
 from .thumbnails import ThumbnailProvider
 
 
@@ -61,6 +63,14 @@ class MediaModel(QAbstractListModel):
         if rows:
             self._reindex()
         return len(rows)
+
+    def replace_entries(self, by_path: dict[str, Entry]):
+        """Aggiorna le voci indicate (es. foto ruotata: cambia la data di modifica)."""
+        for i, it in enumerate(self.items):
+            if isinstance(it, Entry) and it.path in by_path:
+                self.items[i] = by_path[it.path]
+                idx = self.index(i)
+                self.dataChanged.emit(idx, idx)
 
     def entries(self) -> list[Entry]:
         return [it for it in self.items if isinstance(it, Entry)]
@@ -138,9 +148,12 @@ class MediaDelegate(QStyledItemDelegate):
             self._paint_folder(p, r, it, pm is not None)
         elif it.is_video:
             self._paint_play(p, r)
-        if isinstance(it, Entry) and self.tags is not None and r.width() >= 100:
+        if isinstance(it, Entry) and self.tags is not None:
             names = self.tags.tags_of(it.path)
-            if names:
+            if FAVORITE in names:
+                self._paint_heart(p, r)
+                names = [n for n in names if n != FAVORITE]
+            if names and r.width() >= 100:
                 self._paint_tags(p, r, names)
         if isinstance(it, Entry) and self.month_marks and self._starts_month(index, it):
             self._paint_month(p, r, it)
@@ -272,6 +285,16 @@ class MediaDelegate(QStyledItemDelegate):
         p.drawEllipse(QPointF(pill.left() + 9, pill.center().y()), 3, 3)
         p.setPen(Qt.GlobalColor.white)
         p.drawText(pill.adjusted(16, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+    def _paint_heart(self, p: QPainter, r: QRect):
+        d = max(14.0, min(22.0, r.width() * 0.12))
+        box = QRectF(r.right() - d - 7, r.bottom() - d - 7, d, d * 0.94)
+        p.setPen(QPen(QColor(0, 0, 0, 120), 2.5))
+        p.setBrush(Qt.GlobalColor.white)
+        path = heart_path(box)
+        p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPath(path)
 
     def _paint_play(self, p: QPainter, r: QRect):
         d = max(24.0, min(44.0, r.width() * 0.22))

@@ -93,6 +93,42 @@ def tag_icon() -> QIcon:
     return _icon(draw, colors=((QIcon.Mode.Normal, "#e0b450"), (QIcon.Mode.Selected, "#ffe3a3")))
 
 
+def heart_path(r: QRectF) -> QPainterPath:
+    """Cuore inscritto nel rettangolo `r` (per i Preferiti)."""
+    x, y, w, h = r.x(), r.y(), r.width(), r.height()
+    path = QPainterPath(QPointF(x + w / 2, y + h * 0.92))
+    path.cubicTo(x + w * 0.1, y + h * 0.62, x - w * 0.02, y + h * 0.3, x + w * 0.2, y + h * 0.12)
+    path.cubicTo(x + w * 0.36, y - h * 0.02, x + w * 0.48, y + h * 0.1, x + w / 2, y + h * 0.24)
+    path.cubicTo(x + w * 0.52, y + h * 0.1, x + w * 0.64, y - h * 0.02, x + w * 0.8, y + h * 0.12)
+    path.cubicTo(x + w * 1.02, y + h * 0.3, x + w * 0.9, y + h * 0.62, x + w / 2, y + h * 0.92)
+    path.closeSubpath()
+    return path
+
+
+def heart_icon(filled: bool = True) -> QIcon:
+    def draw(p, u, color):
+        if filled:
+            p.setBrush(QColor(color))
+        p.drawPath(heart_path(QRectF(3.5 * u, 4.5 * u, 17 * u, 16 * u)))
+    red = "#ff453a"
+    colors = ((QIcon.Mode.Normal, red), (QIcon.Mode.Active, red), (QIcon.Mode.Selected, "#ff8a80"),
+              (QIcon.Mode.Disabled, DISABLED)) if filled else None
+    return _icon(draw, colors=colors) if colors else _icon(draw)
+
+
+def rotate_icon(clockwise: bool) -> QIcon:
+    def draw(p, u, _c):
+        # arco di 3/4 di cerchio con la punta della freccia in alto
+        r = QRectF(5 * u, 6 * u, 14 * u, 14 * u)
+        start, span = (90 * 16, 270 * 16) if clockwise else (90 * 16, -270 * 16)
+        p.drawArc(r, start, span)
+        tip = QPointF(12 * u, 6 * u)
+        d = 1 if clockwise else -1
+        p.drawPolyline([QPointF(tip.x() - d * 3 * u, tip.y() - 3 * u), tip,
+                        QPointF(tip.x() - d * 3 * u, tip.y() + 3 * u)])
+    return _icon(draw)
+
+
 def small_photo_icon() -> QIcon:
     return _icon(lambda p, u, c: _photo(p, u, c, QRectF(7 * u, 8.5 * u, 10 * u, 8 * u)))
 

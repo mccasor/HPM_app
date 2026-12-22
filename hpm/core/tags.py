@@ -11,7 +11,10 @@ import sqlite3
 import threading
 from typing import Iterable
 
+from .fsutil import path_key
+
 _SAMPLE = 64 * 1024
+FAVORITE = "Preferiti"  # etichetta speciale: il cuore sulle foto
 
 
 def fingerprint(path: str) -> str | None:
@@ -62,7 +65,7 @@ class TagStore:
 
     @staticmethod
     def key(path: str) -> str:
-        return os.path.normcase(os.path.abspath(path))
+        return path_key(path)
 
     def _tag_id(self, name: str, create: bool) -> int | None:
         name = clean_name(name)
@@ -224,6 +227,16 @@ class TagStore:
             if moves:
                 self.move_tags(moves)
             return len(moves)
+
+    def refresh_fingerprints(self, paths: Iterable[str]):
+        """Aggiorna l'impronta dei file modificati dall'app (es. ruotati), così si ritrovano ancora
+        se vengono spostati a mano."""
+        with self._lock:
+            for p in paths:
+                fp = fingerprint(p)
+                if fp:
+                    self._db.execute("UPDATE photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
+            self._db.commit()
 
     def close(self):
         with self._lock:

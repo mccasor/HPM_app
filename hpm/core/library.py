@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from .media import is_media, is_video, media_date
+from .media import is_video, iter_media, media_date
 
 
 @dataclass(frozen=True)
@@ -73,18 +73,14 @@ def scan_library(root: str, cache: DateCache | None = None,
     """Tutte le foto/video sotto `root`, dalla più recente."""
     root = os.path.abspath(root)
     files: list[tuple[str, float, int]] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for p in iter_media(root):
         if cancelled and cancelled():
             return []
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for name in filenames:
-            if is_media(name):
-                p = os.path.join(dirpath, name)
-                try:
-                    st = os.stat(p)
-                except OSError:
-                    continue
-                files.append((p, st.st_mtime, st.st_size))
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        files.append((p, st.st_mtime, st.st_size))
 
     known = cache.load_under(root) if cache else {}
     entries, fresh = [], []
@@ -126,23 +122,3 @@ def subfolders(folder: str) -> list[str]:
         return []
     return sorted(dirs, key=lambda p: os.path.basename(p).lower())
 
-
-def _send2trash(path: str):
-    from send2trash import send2trash
-    send2trash(path)
-
-
-def move_to_trash(paths) -> tuple[list[str], list[tuple[str, str]]]:
-    """Sposta i file nel cestino del sistema (recuperabili). Restituisce (spostati, [(file, errore)])."""
-    done: list[str] = []
-    failed: list[tuple[str, str]] = []
-    for p in paths:
-        if not os.path.exists(p):
-            failed.append((p, "file non trovato"))
-            continue
-        try:
-            _send2trash(p)
-            done.append(p)
-        except Exception as e:  # permessi, file in uso, cestino non disponibile…
-            failed.append((p, str(e) or type(e).__name__))
-    return done, failed

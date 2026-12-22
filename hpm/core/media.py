@@ -6,7 +6,7 @@ import re
 import struct
 from datetime import datetime, timedelta, timezone
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:  # supporto HEIC/HEIF (foto iPhone)
     import pillow_heif
@@ -252,6 +252,18 @@ def iter_media(root: str | os.PathLike, recursive: bool = True):
         for name in sorted(filenames, key=str.lower):
             if is_media(name):
                 yield os.path.join(dirpath, name)
+
+
+def load_oriented(path: str | os.PathLike, draft_mode: str | None = None,
+                  draft_size: tuple[int, int] | None = None) -> Image.Image:
+    """Apre l'immagine, la raddrizza secondo l'orientamento EXIF e la carica in memoria (il file
+    viene chiuso). Con `draft_*` i JPEG vengono decodificati già ridotti, molto più in fretta."""
+    with Image.open(path) as img:
+        if draft_mode:
+            img.draft(draft_mode, draft_size)
+        out = ImageOps.exif_transpose(img)
+        out.load()
+    return out
 
 
 def image_size(path: str | os.PathLike) -> tuple[int, int] | None:

@@ -1,6 +1,8 @@
-PySide6>=6.7
-Pillow>=10.0
-pillow-heif>=0.16
-Send2Trash>=1.8
-opencv-python-headless>=4.8
-numpy>=1.24
+# Versioni fissate: build riproducibili e app compatibile con macOS 12 (vedi MIN_MACOS in hpm/__init__.py).
+# Su macOS installa con:  python tools/install_deps.py
+PySide6==6.9.3
+Pillow==13.0.0
+pillow-heif==1.9.0
+Send2Trash==2.2.0
+opencv-python-headless==4.10.0.84
+numpy==2.5.5

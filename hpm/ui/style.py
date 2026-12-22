@@ -29,6 +29,16 @@ QMainWindow, QDialog, QWidget { background: #1e1e1e; }
 QScrollArea { border: none; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #1e1e1e; }
 QStatusBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.35); font-size: 11px; }
+QMenuBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.88); }
+QMenuBar::item { background: transparent; padding: 4px 10px; border-radius: 6px; }
+QMenuBar::item:selected { background: rgba(255, 255, 255, 0.10); }
+QMenu { background: #2c2c2e; color: rgba(255, 255, 255, 0.88); border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 8px; padding: 4px; }
+QMenu::item { padding: 5px 24px 5px 12px; border-radius: 5px; }
+QMenu::item:selected { background: #0a84ff; color: #ffffff; }
+QMenu::item:disabled { color: rgba(255, 255, 255, 0.35); }
+QMenu::separator { height: 1px; background: rgba(255, 255, 255, 0.10); margin: 4px 8px; }
+#shortcutKeys { color: rgba(255, 255, 255, 0.55); font-family: Menlo, Consolas, monospace; }
 QToolTip { background: #2c2c2e; color: rgba(255, 255, 255, 0.92); border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 6px; padding: 4px 8px; }
 

@@ -5,7 +5,7 @@ from PySide6.QtCore import QObject, QPoint, QRect, QSize, QStringListModel, Qt, 
 from PySide6.QtWidgets import (QCompleter, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.tags import TagStore, clean_name
+from ..core.tags import FAVORITE, TagStore, clean_name
 
 
 class Tags(QObject):
@@ -27,6 +27,20 @@ class Tags(QObject):
 
     def add(self, paths, name):
         self._do(self.store.add, list(paths), name)
+
+    def is_favorite(self, path: str) -> bool:
+        return FAVORITE in self.store.tags_of(path)
+
+    def toggle_favorite(self, paths) -> bool:
+        """Aggiunge le foto ai Preferiti, o le toglie se lo sono già tutte. True se ora sono preferite."""
+        paths = list(paths)
+        if not paths:
+            return False
+        if all(self.is_favorite(p) for p in paths):
+            self.remove(paths, FAVORITE)
+            return False
+        self.add(paths, FAVORITE)
+        return True
 
     def remove(self, paths, name):
         self._do(self.store.remove, list(paths), name)

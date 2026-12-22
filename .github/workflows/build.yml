@@ -17,17 +17,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # servono i tag per la versione
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
       - name: Dipendenze
-        run: python -m pip install -r requirements-dev.txt
+        # su macOS scarica i pacchetti compatibili con MIN_MACOS (hpm/__init__.py)
+        run: python tools/install_deps.py
+      - name: Cache dei modelli dei volti
+        uses: actions/cache@v4
+        with:
+          path: models/*.onnx
+          key: models-${{ hashFiles('tools/fetch_models.py') }}
       - name: Modelli dei volti
         run: python tools/fetch_models.py
       - name: Test
         run: python -m pytest -q
       - name: Build
         run: python tools/build.py
+      - name: Controllo dell'app impacchettata
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            BIN="dist/Home Photo Manager.app/Contents/MacOS/Home Photo Manager"
+            /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "dist/Home Photo Manager.app/Contents/Info.plist"
+          else
+            BIN="dist/HomePhotoManager.exe"
+          fi
+          python -c "import subprocess, sys; sys.exit(subprocess.run([sys.argv[1], '--selftest=selftest.txt'], timeout=300).returncode)" "$BIN" || STATUS=$?
+          cat selftest.txt
+          exit ${STATUS:-0}
+        env:
+          QT_QPA_PLATFORM: offscreen
       - uses: actions/upload-artifact@v4
         with:
           name: HomePhotoManager-${{ matrix.os }}

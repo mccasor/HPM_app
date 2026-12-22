@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Callable
 
 from . import duplicates, naming
+from .fsutil import free_path, inside, path_key, same_path, trash
 from .media import image_size, iter_media, media_date
 
 Progress = Callable[[str, int, int], None]  # (fase, fatti, totale)
@@ -68,19 +69,10 @@ class Result:
     errors: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _same_dir(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-
-
-def _inside(child: str, parent: str) -> bool:
-    child, parent = os.path.normcase(os.path.abspath(child)), os.path.normcase(os.path.abspath(parent))
-    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
-
-
-def _scan(root: str, recursive: bool, in_dest: bool, skip: str | None, progress: Progress | None,
+def scan(root: str, recursive: bool, in_dest: bool, skip: str | None, progress: Progress | None,
           cancelled: Callable[[], bool] | None, phase: str, exclude: tuple[str, ...] = ()) -> list[MediaItem]:
     paths = [p for p in iter_media(root, recursive)
-             if not (skip and _inside(p, skip)) and not any(_inside(p, x) for x in exclude)]
+             if not (skip and inside(p, skip)) and not any(inside(p, x) for x in exclude)]
     items = []
     for i, p in enumerate(paths):
         if cancelled and cancelled():
@@ -99,18 +91,18 @@ def analyze(opts: Options, progress: Progress | None = None,
     if not os.path.isdir(opts.source):
         raise ValueError("La cartella di origine non esiste")
     # se la destinazione è dentro l'origine non bisogna rimescolare i file già organizzati
-    skip = opts.destination if (_inside(opts.destination, opts.source)
-                                and not _same_dir(opts.destination, opts.source)) else None
-    items = _scan(opts.source, opts.recursive, False, skip, progress, cancelled, "Lettura delle date",
+    skip = opts.destination if (inside(opts.destination, opts.source)
+                                and not same_path(opts.destination, opts.source)) else None
+    items = scan(opts.source, opts.recursive, False, skip, progress, cancelled, "Lettura delle date",
                   opts.exclude)
     analysis = Analysis(items)
     if not opts.find_duplicates or not items:
         return analysis
 
     pool = list(items)
-    if opts.compare_destination and os.path.isdir(opts.destination) and not _same_dir(
+    if opts.compare_destination and os.path.isdir(opts.destination) and not same_path(
             opts.destination, opts.source):
-        pool += _scan(opts.destination, True, True, None, progress, cancelled,
+        pool += scan(opts.destination, True, True, None, progress, cancelled,
                       "Lettura della destinazione", opts.exclude)
 
     groups = duplicates.group_similar(
@@ -159,14 +151,10 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
             tag = tags[0] if tags else (opts.untagged_folder or "Senza etichetta")
         rel = naming.folder_for(opts.folder_template, item.date, item.name, tag)
         folder = os.path.join(opts.destination, *rel.split("/")) if rel else opts.destination
-        n = 1 if counter_always else None
-        while True:
-            target = os.path.join(folder, naming.file_name(opts.name_template, item.date, item.name, n, tag))
-            key = os.path.normcase(os.path.abspath(target))
-            if key not in taken and (not os.path.exists(target) or _same_dir(target, item.path)):
-                break
-            n = 1 if n is None else n + 1
-        taken.add(key)
+        target = free_path(
+            folder, lambda n: naming.file_name(opts.name_template, item.date, item.name, n, tag),
+            start=1 if counter_always else None, taken=taken, reuse=item.path)
+        taken.add(path_key(target))
         out.append(Assignment(item, target, tag))
     return out
 
@@ -180,7 +168,7 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
         if cancelled and cancelled():
             break
         try:
-            if not _same_dir(a.item.path, a.target):
+            if not same_path(a.item.path, a.target):
                 os.makedirs(os.path.dirname(a.target), exist_ok=True)
                 if os.path.exists(a.target):  # comparso nel frattempo: non sovrascrivere mai
                     raise FileExistsError(a.target)
@@ -195,10 +183,9 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
         if progress:
             progress("Copia dei file" if opts.copy else "Spostamento dei file", done, total)
     if opts.trash_rejected and not (cancelled and cancelled()):
-        from send2trash import send2trash
         for p in rejected:
             try:
-                send2trash(p)
+                trash(p)
                 res.rejected.append(p)
             except Exception as e:  # noqa: BLE001
                 res.errors.append((p, str(e)))

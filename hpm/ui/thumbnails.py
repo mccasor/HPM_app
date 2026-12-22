@@ -83,6 +83,11 @@ class ThumbnailProvider(QObject):
             self._push(path, mtime)
         return None
 
+    def invalidate(self, path: str):
+        """Il file è cambiato (es. ruotato): la miniatura va rifatta."""
+        self._mem.pop(path, None)
+        self._failed.discard(path)
+
     def is_failed(self, path: str) -> bool:
         return path in self._failed
 

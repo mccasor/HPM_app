@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 
+from .fsutil import free_name, inside
+
 PRIVATE_DIR = "private"
 ORIGINS_FILE = ".hpm-origini.json"
 
@@ -19,19 +21,7 @@ def private_dir(root: str) -> str:
 
 
 def is_private(path: str, root: str) -> bool:
-    base = os.path.normcase(private_dir(root))
-    p = os.path.normcase(os.path.abspath(path))
-    return p == base or p.startswith(base + os.sep)
-
-
-def free_path(folder: str, name: str) -> str:
-    """`folder/name`, oppure `nome_1.ext`, `nome_2.ext`… se esiste già: non si sovrascrive mai nulla."""
-    stem, ext = os.path.splitext(name)
-    candidate, n = os.path.join(folder, name), 1
-    while os.path.exists(candidate):
-        candidate = os.path.join(folder, f"{stem}_{n}{ext}")
-        n += 1
-    return candidate
+    return inside(path, private_dir(root))
 
 
 def _origins_path(root: str) -> str:
@@ -82,7 +72,7 @@ def make_private(root: str, paths) -> Moves:
         if not os.path.isfile(p):
             failed.append((p, "file non trovato"))
             continue
-        target = free_path(dest, os.path.basename(p))
+        target = free_name(dest, os.path.basename(p))
         try:
             shutil.move(p, target)
         except OSError as e:
@@ -112,7 +102,7 @@ def make_public(root: str, paths) -> Moves:
         folder = os.path.dirname(back)
         try:
             os.makedirs(folder, exist_ok=True)
-            target = free_path(folder, os.path.basename(back))
+            target = free_name(folder, os.path.basename(back))
             shutil.move(p, target)
         except OSError as e:
             failed.append((p, str(e) or type(e).__name__))

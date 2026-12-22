@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 import os
 
-from PIL import Image, ImageOps
+from PIL import Image
 
-from .media import is_image
+from .media import is_image, load_oriented
 
 THUMB_SIZE = 360  # lato lungo in pixel: basta per le griglie anche su schermi Retina
 
@@ -30,21 +30,19 @@ def make_thumbnail(path: str, cache_dir: str, mtime: float | None = None,
     if os.path.exists(out):
         return out
     try:
-        with Image.open(path) as img:
-            img.draft("RGB", (size * 2, size * 2))
-            img = ImageOps.exif_transpose(img)
-            img.thumbnail((size, size), Image.LANCZOS)
-            if img.mode in ("RGBA", "LA", "P"):
-                img = img.convert("RGBA")
-                bg = Image.new("RGB", img.size, (32, 32, 36))
-                bg.paste(img, mask=img.getchannel("A"))
-                img = bg
-            elif img.mode != "RGB":
-                img = img.convert("RGB")
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            tmp = out + ".tmp"
-            img.save(tmp, "JPEG", quality=85)
-            os.replace(tmp, out)
+        img = load_oriented(path, "RGB", (size * 2, size * 2))
+        img.thumbnail((size, size), Image.LANCZOS)
+        if img.mode in ("RGBA", "LA", "P"):
+            img = img.convert("RGBA")
+            bg = Image.new("RGB", img.size, (32, 32, 36))
+            bg.paste(img, mask=img.getchannel("A"))
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        tmp = out + ".tmp"
+        img.save(tmp, "JPEG", quality=85)
+        os.replace(tmp, out)
         return out
     except Exception:
         return None

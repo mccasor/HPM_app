@@ -3,7 +3,7 @@
 # "Home Photo Manager.app" (che tools/build.py impacchetta nel .dmg).
 import sys
 
-from hpm import __version__
+from hpm import MIN_MACOS, __version__
 
 APP = "Home Photo Manager"
 EXCLUDES = [
@@ -43,6 +43,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": APP,
             "CFBundleShortVersionString": __version__,
+            "LSMinimumSystemVersion": MIN_MACOS,
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.photography",
             "NSDesktopFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
