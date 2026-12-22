@@ -2,13 +2,29 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 
-def mark_segments(buttons: list[QWidget]) -> None:
-    """Segna primo, mezzo e ultimo di un controllo segmentato: lo stile arrotonda solo gli estremi."""
-    for i, b in enumerate(buttons):
-        b.setProperty("seg", "first" if i == 0 else "last" if i == len(buttons) - 1 else "mid")
+def run_modal(dlg) -> int:
+    """exec() e poi elimina il dialogo: col genitore impostato resterebbe vivo (con le sue immagini)."""
+    try:
+        return dlg.exec()
+    finally:
+        dlg.deleteLater()
+
+
+def segmented(buttons: list[QWidget]) -> QWidget:
+    """Controllo segmentato alla macOS: capsula grigia con il segmento scelto piu' chiaro."""
+    box = QWidget()
+    box.setObjectName("segmented")
+    box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(2, 2, 2, 2)
+    lay.setSpacing(0)
+    for b in buttons:
+        lay.addWidget(b)
+    box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    return box
 
 
 class ElidedLabel(QLabel):

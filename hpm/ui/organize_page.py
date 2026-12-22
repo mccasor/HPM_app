@@ -15,6 +15,7 @@ from .duplicates_dialog import DuplicatesDialog
 from .tags_ui import TagPhotosDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
+from .widgets import run_modal
 
 SENSITIVITY_LABELS = [
     ("Solo identiche", duplicates.SENSITIVITY["identiche"]),
@@ -205,7 +206,7 @@ class OrganizePage(QWidget):
 
         inner = QWidget()
         il = QVBoxLayout(inner)
-        il.setContentsMargins(28, 20, 28, 20)
+        il.setContentsMargins(24, 18, 24, 18)
         il.setSpacing(14)
         il.addWidget(title)
         il.addWidget(sub)
@@ -224,7 +225,7 @@ class OrganizePage(QWidget):
         run_bar.setObjectName("runBar")
         run_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         rb = QVBoxLayout(run_bar)
-        rb.setContentsMargins(28, 10, 28, 10)
+        rb.setContentsMargins(24, 10, 24, 10)
         rb.setSpacing(6)
         rb.addWidget(self.summary)
         rb.addLayout(run_row)
@@ -348,7 +349,9 @@ class OrganizePage(QWidget):
 
     # --- flusso ---------------------------------------------------------
     def _busy(self, on: bool):
+        # durante un lavoro non se ne puo' avviare un altro: Annulla deve raggiungere quello in corso
         self.go.setEnabled(not on)
+        self.tag_btn.setEnabled(not on)
         self.cancel_btn.setVisible(on)
         self.progress.setVisible(on)
         if on:
@@ -404,10 +407,12 @@ class OrganizePage(QWidget):
         if an.groups:
             self.phase.setText(f"Trovati {len(an.groups)} gruppi di doppioni: scegli cosa tenere.")
             dlg = DuplicatesDialog(an.groups, self.provider, self.window())
-            if dlg.exec() != DuplicatesDialog.DialogCode.Accepted:
+            ok = dlg.exec() == DuplicatesDialog.DialogCode.Accepted
+            rejected = dlg.rejected_paths() if ok else []
+            dlg.deleteLater()
+            if not ok:
                 self.phase.setText("Operazione annullata.")
                 return
-            rejected = dlg.rejected_paths()
         rejected_set = set(rejected)
         to_import = [it for it in an.items if it.path not in rejected_set]
         if self.find_faces.isChecked() and self.faces:
@@ -417,10 +422,18 @@ class OrganizePage(QWidget):
             self.task = self.faces.analyze_task([it.path for it in to_import])
             self.task.always_finish = True
             self.task.progress.connect(self._on_progress)
-            self.task.finished.connect(lambda matched: (self._busy(False), self.faces.apply_matches(matched),
-                                                        self._continue(opts, to_import, rejected)))
+            self.task.finished.connect(lambda matched, t=self.task: self._faces_done(t, matched, opts, to_import,
+                                                                                    rejected))
             self.task.failed.connect(self._failed)
             self.task.start()
+            return
+        self._continue(opts, to_import, rejected)
+
+    def _faces_done(self, task, matched, opts, to_import, rejected):
+        self._busy(False)
+        self.faces.apply_matches(matched)   # i volti gia' riconosciuti restano, anche se annullato
+        if task.is_cancelled():
+            self._cancelled()
             return
         self._continue(opts, to_import, rejected)
 
@@ -473,7 +486,7 @@ class OrganizePage(QWidget):
                 entries.append(Entry(it.path, it.date, os.path.getmtime(it.path)))
             except OSError:
                 pass
-        TagPhotosDialog(self.tags, self.provider, entries, "Etichetta le foto da organizzare", self.window()).exec()
+        run_modal(TagPhotosDialog(self.tags, self.provider, entries, "Etichetta le foto da organizzare", self.window()))
 
     def tag_source(self):
         src = self.source.text()

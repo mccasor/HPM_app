@@ -6,7 +6,7 @@ import sys
 
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QStackedWidget, QWidget)
 
 from . import __version__
@@ -50,7 +50,7 @@ class MainWindow(QMainWindow):
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
-        self.nav.setIconSize(QSize(20, 20))
+        self.nav.setIconSize(QSize(18, 18))
         for text, icon in (("Libreria", library_icon()), ("Organizza", organize_icon()),
                            ("Persone", people_icon())):
             QListWidgetItem(icon, text, self.nav)
@@ -100,11 +100,43 @@ class MainWindow(QMainWindow):
         self.faces.store.move_keys([(src, dst) for src, dst in pairs if not is_private(dst, self.library.root)])
         self.faces.changed.emit()
 
+    def _running_work(self) -> list[str]:
+        """Attivita' in corso che scrivono file o dati: chiudere le interromperebbe."""
+        work = []
+        if self.organize.task and self.organize.task.running():
+            work.append("un'operazione in Organizza (spostamento e rinomina delle foto)")
+        if self.people.task and self.people.task.running():
+            work.append("l'analisi dei volti")
+        return work
+
     def closeEvent(self, e):
+        work = self._running_work()
+        if work:
+            box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, "C'è un'attività in corso", parent=self)
+            box.setInformativeText(
+                f"È in corso {' e '.join(work)}.\n\nSe chiudi ora l'attività viene interrotta: "
+                "quello che è già stato fatto resta, il resto no.")
+            stop = box.addButton("Interrompi e chiudi", QMessageBox.ButtonRole.DestructiveRole)
+            keep = box.addButton("Continua", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(keep)
+            box.setEscapeButton(keep)
+            box.exec()
+            if box.clickedButton() is not stop:
+                e.ignore()   # resta aperta e l'attivita' continua
+                return
+        # ferma tutto e aspetta che i thread abbiano finito, prima di chiudere i database
+        tasks = [t for t in (self.organize.task, self.people.task, self.library.task) if t]
+        for t in tasks:
+            t.blockSignals(True)   # niente riepiloghi o dialoghi da un'attivita' interrotta
+            t.cancel()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for t in tasks:
+                t.wait(30)
+        finally:
+            QApplication.restoreOverrideCursor()
         self.settings.setValue("geometry", self.saveGeometry())
         self.library.shutdown()
-        if self.people.task:
-            self.people.task.cancel()
         self.faces.close()
         self.tags.store.close()
         super().closeEvent(e)

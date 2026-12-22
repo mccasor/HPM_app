@@ -122,7 +122,7 @@ class MediaDelegate(QStyledItemDelegate):
         clip = QPainterPath()
         clip.addRoundedRect(QRectF(r), 6, 6)
         p.setClipPath(clip)
-        p.fillRect(r, QColor(44, 46, 52))
+        p.fillRect(r, QColor(44, 44, 46))
 
         entry = it.cover if isinstance(it, FolderItem) and not it.private else \
             (None if isinstance(it, FolderItem) else it)
@@ -148,8 +148,8 @@ class MediaDelegate(QStyledItemDelegate):
         p.setClipping(False)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
-            p.setPen(QPen(QColor(90, 160, 255), 3))
-            p.setBrush(QColor(90, 160, 255, 50))
+            p.setPen(QPen(QColor(10, 132, 255), 3))
+            p.setBrush(QColor(10, 132, 255, 50))
             p.drawRoundedRect(QRectF(r).adjusted(1.5, 1.5, -1.5, -1.5), 6, 6)
             if isinstance(it, Entry):
                 self._paint_check(p, r)
@@ -180,7 +180,7 @@ class MediaDelegate(QStyledItemDelegate):
         w, h = fm.horizontalAdvance(text) + 18, fm.height() + 8
         pill = QRectF(r.left() + 6, r.top() + 6, w, h)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(20, 21, 25, 215))
+        p.setBrush(QColor(30, 30, 30, 215))
         p.drawRoundedRect(pill, h / 2, h / 2)
         p.setPen(Qt.GlobalColor.white)
         p.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
@@ -189,7 +189,7 @@ class MediaDelegate(QStyledItemDelegate):
         d = max(18.0, min(26.0, r.width() * 0.14))
         c = QRectF(r.right() - d - 6, r.top() + 6, d, d)
         p.setPen(QPen(Qt.GlobalColor.white, 1.5))
-        p.setBrush(QColor(61, 123, 253))
+        p.setBrush(QColor(10, 132, 255))
         p.drawEllipse(c)
         pen = QPen(Qt.GlobalColor.white, max(2.0, d / 9), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                    Qt.PenJoinStyle.RoundJoin)
@@ -247,7 +247,7 @@ class MediaDelegate(QStyledItemDelegate):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(200, 205, 215))
         p.drawRoundedRect(QRectF(x, y, w, w * 0.78), w * 0.12, w * 0.12)
-        p.setBrush(QColor(44, 46, 52))
+        p.setBrush(QColor(44, 44, 46))
         p.drawEllipse(QPointF(x + w / 2, y + w * 0.36), w * 0.09, w * 0.09)
 
     def _folder_icon(self, p: QPainter, r: QRect):
@@ -319,7 +319,6 @@ class MediaGrid(QListView):
         self.setFrameShape(QListView.Shape.NoFrame)
         self.setWordWrap(False)
         self.target_size = 180
-        self.doubleClicked.connect(lambda idx: self.activatedItem.emit(idx.data(ItemRole)))
         self.activated.connect(self._on_activated)
 
         self.popup = None
@@ -338,11 +337,19 @@ class MediaGrid(QListView):
             self._hide_timer.timeout.connect(self._fade_out)
             self.verticalScrollBar().valueChanged.connect(self._update_popup)
 
+    def keyPressEvent(self, e):
+        # su macOS Qt non trasforma Invio in 'activated': lo facciamo noi, uguale su tutti i sistemi
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
+            self._on_activated(self.currentIndex())
+            return
+        super().keyPressEvent(e)
+
     def _on_activated(self, idx):
-        # 'activated' arriva anche col doppio clic: lo usiamo solo per Invio
-        from PySide6.QtWidgets import QApplication
-        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
-            self.activatedItem.emit(idx.data(ItemRole))
+        # 'activated' arriva una volta sola, sia col doppio clic sia da tastiera. L'apertura (spesso un
+        # dialogo modale) parte dopo l'evento del mouse: se partisse dentro, alla chiusura Qt finirebbe
+        # di gestire il doppio clic e la vista potrebbe riaprirsi.
+        item = idx.data(ItemRole)
+        QTimer.singleShot(0, lambda: self.activatedItem.emit(item))
 
     def set_items(self, items):
         self.provider.clear_pending()

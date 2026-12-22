@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QComp
 from ..core import faces as fc
 from .tags_ui import Tags
 from .tasks import Task
-from .widgets import mark_segments
+from .widgets import run_modal, segmented
 
 
 class FaceService(QObject):
@@ -148,7 +148,7 @@ def open_photo_of_face(store: fc.FaceStore, face_ids: list[int], current: int, p
             idx = len(entries)
         entries.append(Entry(f.key, media_date(f.key), os.path.getmtime(f.key)))
     if entries:
-        Viewer(entries, idx, provider, parent, tags=tags).exec()
+        run_modal(Viewer(entries, idx, provider, parent, tags=tags))
 
 
 class ChoosePersonDialog(QDialog):
@@ -475,7 +475,6 @@ class PeoplePage(QWidget):
 
         self.tabs = QButtonGroup(self)
         seg = QHBoxLayout()
-        seg.setSpacing(0)
         self.tab_btns = []
         for i, text in enumerate(("Persone", "Da identificare")):
             b = QToolButton()
@@ -483,18 +482,15 @@ class PeoplePage(QWidget):
             b.setCheckable(True)
             b.setObjectName("segment")
             self.tabs.addButton(b, i)
-            seg.addWidget(b)
             self.tab_btns.append(b)
-        mark_segments(self.tab_btns)
+        seg.addWidget(segmented(self.tab_btns))
         seg.addStretch(1)
         self.tab_btns[0].setChecked(True)
 
         self.people = face_list(130)
         self.people.itemActivated.connect(self._open_person)
-        self.people.itemDoubleClicked.connect(self._open_person)
         self.unknown = face_list(130)
         self.unknown.itemActivated.connect(self._open_group)
-        self.unknown.itemDoubleClicked.connect(self._open_group)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.people)
         self.stack.addWidget(self.unknown)
@@ -597,11 +593,11 @@ class PeoplePage(QWidget):
         self._sync_stack()
 
     def _open_person(self, item):
-        PersonDialog(self.service, item.data(Qt.ItemDataRole.UserRole), self.library.provider, self.window()).exec()
+        run_modal(PersonDialog(self.service, item.data(Qt.ItemDataRole.UserRole), self.library.provider, self.window()))
 
     def _open_group(self, item):
         g = self._groups[item.data(Qt.ItemDataRole.UserRole)]
-        NameFacesDialog(self.service, g, self.library.provider, self.window()).exec()
+        run_modal(NameFacesDialog(self.service, g, self.library.provider, self.window()))
 
     def run_analysis(self, paths, on_done=None):
         if self.task:

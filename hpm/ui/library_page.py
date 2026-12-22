@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
@@ -19,7 +20,11 @@ from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, open_with_default_app, reveal_in_file_manager
-from .widgets import ElidedLabel, mark_segments
+from .widgets import ElidedLabel, run_modal, segmented
+
+
+# il tasto per il cestino come lo chiama la tastiera: «delete» (⌫) sui Mac, Canc altrove
+DEL_KEY = "⌫" if sys.platform == "darwin" else "Canc"
 
 
 def trash_icon(px: int = 36) -> QIcon:
@@ -146,16 +151,13 @@ class LibraryPage(QWidget):
         self.refresh_btn = QPushButton("Aggiorna")
         self.refresh_btn.clicked.connect(lambda: self.load(self.root))
         self.mode_group = QButtonGroup(self)
-        modes = QHBoxLayout()
-        modes.setSpacing(0)
         for i, name in enumerate(("Cartelle", "Raccolta", "Per data", "Etichette")):
             b = QToolButton()
             b.setText(name)
             b.setCheckable(True)
             b.setObjectName("segment")
             self.mode_group.addButton(b, i)
-            modes.addWidget(b)
-        mark_segments(self.mode_group.buttons())
+        modes = segmented(self.mode_group.buttons())
         self.mode_group.idClicked.connect(self.set_mode)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(90, 400)
@@ -166,9 +168,9 @@ class LibraryPage(QWidget):
         self.trash_btn = QToolButton()
         self.trash_btn.setObjectName("trashBtn")
         self.trash_btn.setIcon(trash_icon())
-        self.trash_btn.setIconSize(QSize(18, 18))
-        self.trash_btn.setFixedSize(32, 32)
-        self.trash_btn.setToolTip("Sposta nel cestino le foto selezionate (Canc)")
+        self.trash_btn.setIconSize(QSize(16, 16))
+        self.trash_btn.setFixedSize(28, 28)
+        self.trash_btn.setToolTip(f"Sposta nel cestino le foto selezionate ({DEL_KEY})")
         self.trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.trash_btn.setEnabled(False)
         self.trash_btn.clicked.connect(lambda: self.delete_selected())
@@ -191,7 +193,7 @@ class LibraryPage(QWidget):
         self.view_count.setToolTip("Elementi nella vista corrente")
         bar.addWidget(self.view_count)
         bar.addSpacing(8)
-        bar.addLayout(modes)
+        bar.addWidget(modes)
         bar.addSpacing(8)
         for icon, tip, pos in ((small_photo_icon(), "Miniature più piccole", 0),
                                (large_photo_icon(), "Miniature più grandi", 1)):
@@ -308,7 +310,7 @@ class LibraryPage(QWidget):
         self.private_b.setToolTip("Sposta le foto nella cartella «private»: non compariranno in Raccolta, "
                                   "Per data ed Etichette. Le vedi solo aprendo la cartella in Cartelle.")
         self.private_b.clicked.connect(lambda: self.toggle_private())
-        trash_b = QPushButton("Sposta nel cestino…  (Canc)")
+        trash_b = QPushButton(f"Sposta nel cestino…  ({DEL_KEY})")
         trash_b.setObjectName("danger")
         trash_b.clicked.connect(lambda: self.delete_selected())
         clear_b = QPushButton("Deseleziona  (Esc)")
@@ -359,7 +361,7 @@ class LibraryPage(QWidget):
         if not paths:
             self.status.emit("Seleziona prima una o più foto")
             return
-        TagDialog(self.tags, paths, self.window()).exec()
+        run_modal(TagDialog(self.tags, paths, self.window()))
 
     def _update_trash(self):
         n = len(self.current_grid().selected_entries()) if self.stack.currentIndex() < 4 else 0
@@ -499,6 +501,8 @@ class LibraryPage(QWidget):
         self.progress.setRange(0, 0)
         self.progress.show()
         self.status.emit("Lettura della libreria…")
+        if self.index is None:
+            self.empty.setText("Caricamento della libreria…")
 
         def work(task):
             entries = scan_library(self.root, self.dates,
@@ -508,10 +512,18 @@ class LibraryPage(QWidget):
             return entries, relinked
 
         task = Task(work)
-        task.progress.connect(self._on_progress)
+        # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
+        task.progress.connect(lambda *a, t=task: t is self.task and self._on_progress(*a))
         task.finished.connect(lambda entries, t=task: self._on_loaded(t, entries))
-        task.failed.connect(lambda msg: (self.progress.hide(), self.status.emit(f"Errore: {msg}")))
+        task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(msg))
         self.task = task.start()
+
+    def _load_failed(self, msg: str):
+        self.task = None
+        self.progress.hide()
+        self.status.emit(f"Errore: {msg}")
+        if self.index is None:
+            self.empty.setText("Impossibile leggere la cartella. Scegline un'altra.")
 
     def _on_progress(self, _phase, done, total):
         self.progress.setRange(0, max(1, total))
@@ -534,7 +546,8 @@ class LibraryPage(QWidget):
         self.index = FolderIndex(self.root, entries)
         videos = sum(1 for e in self.public if e.is_video)
         self.status.emit(f"{len(self.public) - videos} foto e {videos} video")
-        keep_folder = self.folder if self.folder and self.folder.startswith(self.root) else self.root
+        inside = self.folder and os.path.commonpath([self.folder, self.root]) == self.root
+        keep_folder = self.folder if inside else self.root
         if not os.path.isdir(keep_folder):
             keep_folder = self.root
         bar = self.folder_grid.verticalScrollBar()
@@ -589,6 +602,7 @@ class LibraryPage(QWidget):
                 kept.parent().setExpanded(True)
             self.tree.setCurrentItem(kept)
             self.tree.blockSignals(False)
+            self._on_tree(kept, None)   # ricarica solo se il contenuto e' cambiato (es. foto spostata in private)
             return
         self.tree.blockSignals(False)
         if first:
@@ -615,7 +629,8 @@ class LibraryPage(QWidget):
             items = [e for m in months.values() for e in m]
         else:
             items = months.get(month, [])
-        self.date_grid.set_items(items)
+        if [x.path for x in self.date_grid.model_.entries()] != [x.path for x in items]:
+            self.date_grid.set_items(items)
 
     # --- Etichette -------------------------------------------------------
     def _fill_tags(self):
@@ -650,7 +665,8 @@ class LibraryPage(QWidget):
         names = self._selected_tags()
         if not names:
             self.tag_header.setText("Scegli un'etichetta a sinistra")
-            self.tag_grid.set_items([])
+            if self.tag_grid.model_.rowCount():   # set_items svuota la coda delle miniature di tutte le griglie
+                self.tag_grid.set_items([])
             return
         if "" in names:
             items = [e for e in self.public if not self.tags.tags_of(e.path)]
@@ -718,7 +734,7 @@ class LibraryPage(QWidget):
             i = entries.index(it)
         except ValueError:
             return
-        Viewer(entries, i, self.provider, self.window(), tags=self.tags).exec()
+        run_modal(Viewer(entries, i, self.provider, self.window(), tags=self.tags))
 
     def _context_menu(self, grid: MediaGrid, pos):
         idx = grid.indexAt(pos)
@@ -741,7 +757,7 @@ class LibraryPage(QWidget):
             back = all(is_private(e.path, self.root) for e in grid.selected_entries())
             menu.addAction("Togli da private" if back else "Sposta in private",
                            lambda: self.toggle_private(grid))
-            menu.addAction("Sposta nel cestino…  (Canc)" if n == 1 else f"Sposta {n} elementi nel cestino…  (Canc)",
+            menu.addAction(f"Sposta nel cestino…  ({DEL_KEY})" if n == 1 else f"Sposta {n} elementi nel cestino…  ({DEL_KEY})",
                            lambda: self.delete_selected(grid))
         else:
             menu.addAction("Apri cartella", lambda: self.open_folder(path))
@@ -754,7 +770,11 @@ class LibraryPage(QWidget):
         menu.exec(grid.viewport().mapToGlobal(pos))
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Backspace and self.stack.currentIndex() == 0 and self.folder != self.root:
+        # sui Mac il tasto «delete» e' Backspace: con foto selezionate le sposta nel cestino,
+        # altrimenti (in Cartelle) torna alla cartella superiore
+        if e.key() == Qt.Key.Key_Backspace and self.current_grid().selected_entries():
+            self.delete_selected()
+        elif e.key() == Qt.Key.Key_Backspace and self.stack.currentIndex() == 0 and self.folder != self.root:
             self.open_folder(os.path.dirname(self.folder))
         else:
             super().keyPressEvent(e)

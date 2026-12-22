@@ -118,3 +118,23 @@ def check_image(path: str, px: int = 30) -> str:
         p.end()
         pm.save(path, "PNG")
     return path.replace("\\", "/")
+
+
+def chevron_image(path: str, px: int = 20) -> str:
+    """Le due frecce su/giu' dei menu a tendina di macOS, per i fogli di stile."""
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        u = px / 24
+        p.setPen(_pen("#d9d9d9", u, 2.6))
+        for y0, y1 in ((9.5, 5.0), (14.5, 19.0)):
+            path_ = QPainterPath(QPointF(7.5 * u, y0 * u))
+            path_.lineTo(12 * u, y1 * u)
+            path_.lineTo(16.5 * u, y0 * u)
+            p.drawPath(path_)
+        p.end()
+        pm.save(path, "PNG")
+    return path.replace("\\", "/")

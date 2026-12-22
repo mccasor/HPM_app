@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSlide
 
 from ..core.library import Entry
 from ..core.media import MONTH_NAMES
+from .widgets import run_modal
 
 
 def pil_to_qimage(img) -> QImage:
@@ -51,6 +52,11 @@ def format_date(dt) -> str:
 class _Loader(QObject):
     loaded = Signal(str, QImage)
 
+    def __init__(self):
+        super().__init__()
+        self.wanted: set[str] = set()    # foto ancora utili (corrente e vicine)
+        self.pending: set[str] = set()   # gia' in coda: non si decodificano due volte
+
 
 class _LoadJob(QRunnable):
     def __init__(self, path: str, relay: _Loader):
@@ -58,10 +64,14 @@ class _LoadJob(QRunnable):
         self.path, self.relay = path, relay
 
     def run(self):
+        if self.path not in self.relay.wanted:   # scorrendo veloce: questa foto non serve piu'
+            self.relay.pending.discard(self.path)
+            return
         try:
             img = load_full_image(self.path)
         except Exception:
             img = QImage()
+        self.relay.pending.discard(self.path)
         self.relay.loaded.emit(self.path, img)
 
 
@@ -98,7 +108,7 @@ class ImageCanvas(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(12, 12, 14))
+        p.fillRect(self.rect(), QColor(0, 0, 0))
         if self.image.isNull():
             p.setPen(QColor(160, 160, 170))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
@@ -159,7 +169,7 @@ class VideoPanel(QWidget):
         self.player.setVideoOutput(self.video)
         self.play_btn = QPushButton("⏸")
         self.play_btn.setObjectName("iconBtn")
-        self.play_btn.setFixedSize(32, 32)
+        self.play_btn.setFixedSize(28, 28)
         self.play_btn.clicked.connect(self.toggle)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.sliderMoved.connect(self.player.setPosition)
@@ -214,7 +224,7 @@ class Viewer(QDialog):
         self.setObjectName("viewer")
         self.setWindowTitle("Home Photo Manager")
         self.entries, self.index, self.provider = entries, index, provider
-        self.relay = _Loader(self)
+        self.relay = _Loader()   # senza genitore: i lavori in corso possono finire anche dopo la chiusura
         self.relay.loaded.connect(self._on_loaded)
         self._cache: dict[str, QImage] = {}
 
@@ -231,7 +241,7 @@ class Viewer(QDialog):
         for b, tip in ((prev_b, "Foto precedente (←)"), (next_b, "Foto successiva (→)")):
             b.setObjectName("viewerNav")
             b.setToolTip(tip)
-            b.setFixedSize(32, 32)
+            b.setFixedSize(28, 28)
         prev_b.clicked.connect(lambda: self.step(-1))
         next_b.clicked.connect(lambda: self.step(1))
         reveal = QPushButton("Mostra nella cartella")
@@ -242,20 +252,17 @@ class Viewer(QDialog):
         tag_b.setToolTip("Etichette della foto (T)")
         tag_b.clicked.connect(self.edit_tags)
         tag_b.setVisible(tags is not None)
-        close_b = QPushButton("✕")
-        close_b.setObjectName("iconBtn")
-        close_b.setFixedSize(32, 32)
-        close_b.setToolTip("Chiudi (Esc)")
         reveal.setToolTip("Apre la cartella che contiene il file")
         open_b.setToolTip("Apre il file con l'app predefinita del sistema")
-        close_b.clicked.connect(self.close)
 
         top = QHBoxLayout()
-        top.setContentsMargins(14, 8, 10, 8)
+        top.setContentsMargins(16, 8, 16, 8)
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(8)
-        for b in (prev_b, next_b, tag_b, reveal, open_b, close_b):
+        for b in (prev_b, next_b, tag_b, reveal, open_b):
+            # senza focus: frecce, Spazio e T restano alle scorciatoie del visore, nessun bottone le "ruba"
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
         top_w = QWidget()
         top_w.setObjectName("viewerBar")
@@ -318,18 +325,18 @@ class Viewer(QDialog):
             self.canvas.set_image(QImage(), "Riproduzione video non disponibile: usa «Apri con…»")
             return
         self.stack.setCurrentWidget(self.canvas)
+        near = [self.entries[j] for j in (self.index, self.index + 1, self.index - 1) if 0 <= j < len(self.entries)]
+        self.relay.wanted = {n.path for n in near if not n.is_video}
         if e.path in self._cache:
             self.canvas.set_image(self._cache[e.path])
         else:
             preview = self.provider.get(e.path, e.mtime) if self.provider else None
             self.canvas.set_image(preview.toImage() if preview else QImage(), "Caricamento…")
-            QThreadPool.globalInstance().start(_LoadJob(e.path, self.relay))
-        # precarica le vicine
-        for j in (self.index + 1, self.index - 1):
-            if 0 <= j < len(self.entries):
-                n = self.entries[j]
-                if not n.is_video and n.path not in self._cache:
-                    QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay))
+        # la corrente per prima, poi le vicine (precaricate)
+        for n in near:
+            if not n.is_video and n.path not in self._cache and n.path not in self.relay.pending:
+                self.relay.pending.add(n.path)
+                QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay), 1 if n is e else 0)
 
     def _update_title(self):
         e = self.current
@@ -344,7 +351,7 @@ class Viewer(QDialog):
         if self.tags is None or not self.entries:
             return
         from .tags_ui import TagDialog
-        TagDialog(self.tags, [self.current.path], self).exec()
+        run_modal(TagDialog(self.tags, [self.current.path], self))
 
     def _on_loaded(self, path: str, img: QImage):
         if img.isNull():
@@ -359,6 +366,13 @@ class Viewer(QDialog):
                 del self._cache[k]
         if path == self.current.path:
             self.canvas.set_image(img)
+
+    def done(self, r):
+        # Esc passa da reject()/done() e non da closeEvent: il video va fermato qui
+        self.relay.wanted = set()
+        if self.video:
+            self.video.stop()
+        super().done(r)
 
     def closeEvent(self, e):
         if self.video:

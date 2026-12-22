@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..core.organizer import MediaItem, default_keep
 from .thumbnails import ThumbnailProvider
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, run_modal
 from .viewer import Viewer, format_date
 
 
@@ -35,8 +35,12 @@ class _Card(QFrame):
         self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb.setObjectName("dupThumb")
         self.thumb.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.thumb.mousePressEvent = lambda e: self.check.toggle()
-        self.thumb.mouseDoubleClickEvent = lambda e: on_open(item)
+        # clic = cambia «Tieni», doppio clic = apre la foto. Il clic aspetta l'intervallo del doppio clic:
+        # cosi' aprire una foto non cambia di nascosto cosa tenere
+        self._click = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
+        self._click.timeout.connect(lambda: self.check.toggle())
+        self.thumb.mouseReleaseEvent = lambda e: (e.button() == Qt.MouseButton.LeftButton and self._click.start())
+        self.thumb.mouseDoubleClickEvent = lambda e: (self._click.stop(), on_open(item))
         self.check = QCheckBox("Tieni")
         self.check.setChecked(checked)
         self.check.toggled.connect(self._restyle)
@@ -192,7 +196,7 @@ class DuplicatesDialog(QDialog):
             except OSError:
                 pass
         idx = next((i for i, e in enumerate(entries) if e.path == item.path), 0)
-        Viewer(entries, idx, self.provider, self).exec()
+        run_modal(Viewer(entries, idx, self.provider, self))
 
     def _set_group(self, gi: int, mode: str):
         keep = default_keep(self.groups[gi]) if mode == "best" else None
