@@ -32,6 +32,12 @@ class FaceService(QObject):
         super().__init__(parent)
         self.tags = tags
         self.settings = settings
+        # prima si salvava il valore della soglia: con quelli nuovi conta il nome scelto
+        old = settings.value("faces/threshold")
+        if old is not None:
+            names = {0.45: "Rigorosa", 0.38: "Normale", 0.32: "Permissiva"}
+            settings.setValue("faces/similarity", names.get(round(float(old), 2), "Normale"))
+            settings.remove("faces/threshold")
         self.store = fc.FaceStore(os.path.join(data_dir, "faces.sqlite"), os.path.join(data_dir, "faces"))
         self.analysis: Task | None = None  # una sola analisi alla volta, chiunque l'abbia avviata
 
@@ -40,7 +46,7 @@ class FaceService(QObject):
 
     @property
     def threshold(self) -> float:
-        return float(self.settings.value("faces/threshold", fc.DEFAULT_THRESHOLD))
+        return fc.THRESHOLDS.get(self.settings.value("faces/similarity", ""), fc.DEFAULT_THRESHOLD)
 
     def available(self) -> bool:
         return fc.models_available()
@@ -613,7 +619,8 @@ class PeoplePage(QWidget):
         self.stack.setCurrentIndex(2)
 
     def _on_threshold(self):
-        self.service.settings.setValue("faces/threshold", self.threshold.currentData())
+        name = next(n for n, v in fc.THRESHOLDS.items() if v == self.threshold.currentData())
+        self.service.settings.setValue("faces/similarity", name)
         self.refresh()
 
     def refresh(self):

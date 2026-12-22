@@ -19,8 +19,9 @@ EMB_DIM = 128
 DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
 
-# somiglianza del coseno tra impronte SFace (la soglia consigliata da OpenCV è 0,363)
-THRESHOLDS = {"Rigorosa": 0.45, "Normale": 0.38, "Permissiva": 0.32}
+# somiglianza MEDIA (coseno) tra le impronte SFace di una persona, tarata su una libreria reale di
+# 5300 volti; la soglia consigliata da OpenCV (0,363) vale per confrontare due volti soli
+THRESHOLDS = {"Rigorosa": 0.50, "Normale": 0.45, "Permissiva": 0.38}
 DEFAULT_THRESHOLD = THRESHOLDS["Normale"]
 
 MAX_SIDE = 1280        # le foto vengono ridotte prima dell'analisi
@@ -108,41 +109,64 @@ class Person:
     cover: int | None  # id del volto di copertina
 
 
-def similarity_groups(embs: np.ndarray, threshold: float, ids=None, block: int = 1024) -> list[list[int]]:
-    """Gruppi di indici di `embs` collegati da somiglianza (prodotto scalare) >= `threshold`,
-    anche indirettamente. Ogni gruppo è in ordine crescente; i gruppi vanno dal più grande, a
-    parità per primo elemento (per id, se `ids` è dato). Stesso risultato di un UnionFind sulle
-    coppie, ma tutto con numpy: le coppie si confrontano a blocchi (memoria limitata) e le unioni
-    si fanno per ogni blocco con «aggancio al minimo» + compressione dei puntatori."""
+def similarity_groups(embs: np.ndarray, threshold: float, ids=None, photos=None) -> list[list[int]]:
+    """Gruppi di indici di `embs` con legame medio: due gruppi si uniscono solo se la somiglianza
+    MEDIA tra tutti i loro volti è >= `threshold`. (Collegare i volti a catena, A~B~C, con migliaia
+    di volti fonde quasi tutte le persone in un solo gruppo.) Se `photos` indica la foto di ogni
+    volto, due volti della stessa foto non finiscono mai insieme: sono persone diverse.
+
+    Ogni gruppo è in ordine crescente; i gruppi vanno dal più grande, a parità per primo elemento
+    (per id, se `ids` è dato). Algoritmo «catena dei vicini più prossimi»: le impronte sono
+    normalizzate, quindi la somiglianza media tra due gruppi è il prodotto delle loro medie e non
+    serve la matrice di tutte le coppie."""
     n = len(embs)
     if n == 0:
         return []
-    root = np.arange(n, dtype=np.int64)  # ogni elemento punta a un rappresentante (sempre più piccolo)
-    for start in range(0, n, block):
-        sims = embs[start:start + block] @ embs[start:].T
-        rows, cols = np.nonzero(sims >= threshold)
-        a = rows.astype(np.int64) + start
-        b = cols.astype(np.int64) + start
-        keep = b > a  # solo il triangolo superiore: la diagonale e i simmetrici non aggiungono nulla
-        a, b = a[keep], b[keep]
-        while a.size:
-            ra, rb = root[a], root[b]
-            diff = ra != rb
-            if not diff.any():
+    never = -9.0
+    sums = np.array(embs, np.float32)
+    mean = sums.copy()
+    active = np.ones(n, bool)              # gruppi non ancora assorbiti da un altro
+    final = np.zeros(n, bool)              # gruppi senza più vicini sopra soglia
+    group_of = np.arange(n)
+    members = [[i] for i in range(n)]
+    in_photo: dict = {}
+    for i, p in enumerate(photos if photos is not None else ()):
+        in_photo.setdefault(p, []).append(i)
+
+    chain: list[int] = []
+    seed = 0
+    while True:
+        if not chain:
+            while seed < n and (final[seed] or not active[seed]):
+                seed += 1
+            if seed == n:
                 break
-            a, b, ra, rb = a[diff], b[diff], ra[diff], rb[diff]
-            lo = np.minimum(ra, rb)
-            np.minimum.at(root, ra, lo)  # il rappresentante più grande si aggancia al più piccolo
-            np.minimum.at(root, rb, lo)
-            while True:  # compressione: ognuno punta direttamente al proprio rappresentante
-                nxt = root[root]
-                if np.array_equal(nxt, root):
-                    break
-                root = nxt
-    # il rappresentante è il primo (più piccolo) indice del gruppo
-    order = np.argsort(root, kind="stable")
-    cuts = np.flatnonzero(np.diff(root[order])) + 1
-    groups = [g.tolist() for g in np.split(order, cuts)]
+            chain = [seed]
+        a = chain[-1]
+        prev = chain[-2] if len(chain) > 1 else None
+        sims = mean @ mean[a]
+        sims[~active] = never
+        sims[a] = never
+        if in_photo:
+            sims[group_of[[j for i in members[a] for j in in_photo[photos[i]]]]] = never
+        b = int(sims.argmax())
+        if prev is not None and sims[prev] >= sims[b] - 1e-6:  # a parità si torna indietro: niente cicli
+            b = prev
+        if sims[b] < threshold:
+            final[a] = True
+            chain = []
+        elif b != prev:
+            chain.append(b)
+        else:  # vicini reciproci: si uniscono
+            del chain[-2:]
+            keep, gone = min(a, b), max(a, b)
+            group_of[members[gone]] = keep
+            members[keep] += members[gone]
+            sums[keep] += sums[gone]
+            mean[keep] = sums[keep] / len(members[keep])
+            active[gone] = False
+            seed = min(seed, keep)
+    groups = [sorted(members[i]) for i in np.flatnonzero(active)]
     first = (lambda g: ids[g[0]]) if ids is not None else (lambda g: g[0])
     return sorted(groups, key=lambda g: (-len(g), first(g)))
 
@@ -235,22 +259,38 @@ class FaceStore:
                 np.stack([np.frombuffer(r[2], np.float32) for r in rows]))
 
     def auto_assign(self, face_ids: list[int], threshold: float) -> list[tuple[int, int]]:
-        """Associa i volti indicati alla persona nota più somigliante (se sopra soglia)."""
+        """Associa i volti indicati alla persona nota più somigliante (se sopra soglia). Conta la
+        somiglianza media con la metà più simile dei suoi volti: un solo volto sbagliato o sfocato
+        non basta ad attirarne altri, ma chi ha aspetti diversi (età, occhiali) si riconosce ancora.
+        In una foto ogni persona compare una volta sola: si parte dalle somiglianze più alte."""
         if not face_ids:
             return []
-        known_ids, known_person, known = self._embeddings("person IS NOT NULL")
-        if not known_ids:
+        _, known_person, known = self._embeddings("person IS NOT NULL")
+        if not known_person:
             return []
         marks = ",".join("?" * len(face_ids))
         ids, _, embs = self._embeddings(f"id IN ({marks}) AND person IS NULL AND ignored = 0", face_ids)
         if not ids:
             return []
+        with self._lock:
+            key_of = dict(self._db.execute(f"SELECT id, key FROM faces WHERE id IN ({marks})", face_ids))
+            taken = set(self._db.execute(
+                "SELECT DISTINCT key, person FROM faces WHERE person IS NOT NULL AND key IN "
+                f"(SELECT key FROM faces WHERE id IN ({marks}))", face_ids))
         sims = embs @ known.T
-        out = []
-        for i, fid in enumerate(ids):
-            j = int(np.argmax(sims[i]))
-            if sims[i, j] >= threshold:
-                out.append((fid, known_person[j]))
+        owner = np.asarray(known_person)
+        candidates = []
+        for pid in np.unique(owner).tolist():
+            s = np.sort(sims[:, owner == pid], axis=1)
+            score = s[:, -((s.shape[1] + 1) // 2):].mean(axis=1)
+            candidates += [(-float(score[i]), i, pid) for i in np.flatnonzero(score >= threshold).tolist()]
+        found: dict[int, int] = {}
+        for _, i, pid in sorted(candidates):
+            spot = (key_of[ids[i]], pid)
+            if i not in found and spot not in taken:
+                found[i] = pid
+                taken.add(spot)
+        out = [(ids[i], found[i]) for i in sorted(found)]
         with self._lock:
             self._db.executemany("UPDATE faces SET person = ? WHERE id = ?", [(p, f) for f, p in out])
             self._db.commit()
@@ -269,8 +309,11 @@ class FaceStore:
 
     def unknown_groups(self, threshold: float) -> list[list[int]]:
         """Volti senza nome (e non ignorati) raggruppati per somiglianza, dal gruppo più grande."""
-        ids, _, embs = self._embeddings("person IS NULL AND ignored = 0")
-        return [[ids[i] for i in g] for g in similarity_groups(embs, threshold, ids)]
+        with self._lock:
+            ids, _, embs = self._embeddings("person IS NULL AND ignored = 0")
+            key_of = dict(self._db.execute("SELECT id, key FROM faces WHERE person IS NULL AND ignored = 0"))
+        photos = [key_of[i] for i in ids]
+        return [[ids[i] for i in g] for g in similarity_groups(embs, threshold, ids, photos)]
 
     # --- persone --------------------------------------------------------------
     def _person(self, row) -> Person:

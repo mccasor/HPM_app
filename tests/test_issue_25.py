@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from hpm.core import faces
-from hpm.core.duplicates import UnionFind
 from hpm.core.faces import Detection, FaceStore, similarity_groups
 
 
@@ -19,31 +18,43 @@ def clustered(n, k, noise, seed):
     return e.astype(np.float32)
 
 
-def reference_groups(embs, threshold, ids):
-    """Riferimento diretto: tutte le coppie, una per una, in un UnionFind (l'implementazione precedente)."""
-    n = len(embs)
-    uf = UnionFind(n)
-    sims = embs @ embs.T
-    for i in range(n):
-        for j in range(n):
-            if sims[i, j] >= threshold:
-                uf.union(i, j)
-    groups = [[ids[i] for i in g] for g in uf.groups()]
-    return sorted(groups, key=lambda g: (-len(g), g[0]))
+def reference_groups(embs, threshold, ids, photos=None):
+    """Riferimento diretto: si unisce ogni volta la coppia di gruppi con la media più alta."""
+    groups = [[i] for i in range(len(embs))]
+    m = (embs @ embs.T).astype(np.float64)
+    if photos is not None:
+        p = np.asarray(photos)
+        m[p[:, None] == p[None, :]] = -1e9  # mai insieme (la media resta sotto ogni soglia)
+    np.fill_diagonal(m, -np.inf)
+    while True:
+        a, b = sorted(np.unravel_index(m.argmax(), m.shape))
+        if a == b or m[a, b] < threshold:
+            break
+        na, nb = len(groups[a]), len(groups[b])
+        row = (m[a] * na + m[b] * nb) / (na + nb)
+        m[a], m[:, a] = row, row
+        m[b], m[:, b] = -np.inf, -np.inf
+        m[a, a] = -np.inf
+        groups[a] += groups[b]
+        groups[b] = []
+    out = [sorted(ids[i] for i in g) for g in groups if g]
+    return sorted(out, key=lambda g: (-len(g), g[0]))
 
 
+@pytest.mark.parametrize("same_photo", [False, True])
 @pytest.mark.parametrize(
     "seed,noise,threshold",
     [(1, 0.9, 0.38), (2, 1.2, 0.32), (3, 0.6, 0.45), (4, 3.0, 0.38)],
 )
-def test_same_groups_as_reference(seed, noise, threshold):
+def test_same_groups_as_reference(seed, noise, threshold, same_photo):
     embs = clustered(400, 12, noise, seed)
     rng = np.random.default_rng(seed)
     ids = sorted(rng.choice(100_000, size=len(embs), replace=False).tolist())
+    photos = rng.integers(0, 150, len(embs)).tolist() if same_photo else None
     got = [
-        [ids[i] for i in g] for g in similarity_groups(embs, threshold, ids, block=64)
+        [ids[i] for i in g] for g in similarity_groups(embs, threshold, ids, photos)
     ]
-    assert got == reference_groups(embs, threshold, ids)
+    assert got == reference_groups(embs, threshold, ids, photos)
 
 
 def test_edge_cases():

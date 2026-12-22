@@ -24,7 +24,7 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 **Persone (riconoscimento dei volti)**
 - *Analizza la libreria* cerca i volti nelle foto, solo in quelle nuove o modificate. Se in Organizza attivi *Riconosci i volti*, l'analisi parte prima di organizzare.
 - I volti delle persone già note vengono associati da soli e la foto riceve l'etichetta della persona.
-- I volti nuovi finiscono in **Da identificare**, raggruppati per somiglianza. Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
+- I volti nuovi finiscono in **Da identificare**, raggruppati per somiglianza (la stessa persona può comparire in più gruppi: dai a tutti lo stesso nome). Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
 - Se il nome esiste già, puoi unire i volti a quella persona oppure crearne una nuova con lo stesso nome, etichettata `nome_1`, `nome_2`…
 - Dalla scheda di una persona puoi rinominarla, unirla a un'altra, eliminarla, togliere o spostare volti sbagliati e scegliere la copertina.
 - **Privacy**: tutto avviene sul computer. I modelli OpenCV (YuNet per trovare i volti, SFace per riconoscerli) sono inclusi nell'app e non usano la rete. Volti e impronte restano in un database locale nei dati dell'app; *Cancella dati dei volti…* li elimina tutti.
