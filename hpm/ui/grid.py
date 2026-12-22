@@ -155,12 +155,6 @@ class MediaDelegate(QStyledItemDelegate):
                 self._paint_check(p, r)
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillRect(r, QColor(255, 255, 255, 18))
-        if option.state & QStyle.StateFlag.State_HasFocus and self.parent().hasFocus():
-            # dove si trova la tastiera: anello chiaro, distinto dalla selezione blu
-            p.setPen(QPen(QColor(255, 255, 255, 220), 2, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            inset = 5 if selected else 1
-            p.drawRoundedRect(QRectF(r).adjusted(inset, inset, -inset, -inset), 5, 5)
         p.restore()
 
     @staticmethod
