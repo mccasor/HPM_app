@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
+from .fsutil import inside, path_key
 from .media import is_video, iter_media, media_date
 
 
@@ -43,6 +44,8 @@ class DateCache:
             DROP TABLE IF EXISTS dates;
             CREATE TABLE IF NOT EXISTS shot_dates (path TEXT PRIMARY KEY, mtime REAL, size INTEGER,
                                                    taken TEXT);
+            CREATE TABLE IF NOT EXISTS seen_roots (root TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS seen_files (root TEXT, key TEXT, path TEXT, PRIMARY KEY (root, key));
         """)
         self._db.commit()
 
@@ -74,9 +77,37 @@ class DateCache:
             self._db.executemany("DELETE FROM shot_dates WHERE path = ?", [(p,) for p in paths])
             self._db.commit()
 
+    # --- file dell'ultima apertura (per segnalare quelli nuovi e quelli mancanti) ---
+    def last_seen(self, root: str) -> dict[str, str] | None:
+        """{chiave: percorso} dei file visti l'ultima volta sotto `root`; None se è la prima."""
+        r = path_key(root)
+        with self._lock:
+            if not self._db.execute("SELECT 1 FROM seen_roots WHERE root = ?", (r,)).fetchone():
+                return None
+            return dict(self._db.execute("SELECT key, path FROM seen_files WHERE root = ?", (r,)))
+
+    def update_seen(self, root: str, added=(), removed=()):
+        r = path_key(root)
+        with self._lock:
+            self._db.execute("INSERT OR IGNORE INTO seen_roots VALUES (?)", (r,))
+            self._db.executemany("DELETE FROM seen_files WHERE root = ? AND key = ?",
+                                 [(r, path_key(p)) for p in removed])
+            self._db.executemany("INSERT OR REPLACE INTO seen_files VALUES (?, ?, ?)",
+                                 [(r, path_key(p), p) for p in added])
+            self._db.commit()
+
     def close(self):
         with self._lock:
             self._db.close()
+
+
+def changes_since(seen: dict[str, str], paths: list[str], unreadable=()) -> tuple[list[str], list[str]]:
+    """(nuovi, mancanti) rispetto ai file dell'ultima apertura. I file nelle cartelle che questa
+    volta non si sono potute leggere (`unreadable`) non sono mancanti: non si sa."""
+    now = {path_key(p): p for p in paths}
+    new = [p for k, p in now.items() if k not in seen]
+    missing = [p for k, p in seen.items() if k not in now and not any(inside(p, d) for d in unreadable)]
+    return sorted(new, key=path_key), sorted(missing, key=path_key)
 
 
 def scan_library(root: str, cache: DateCache | None = None,

@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, QTim
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
-                               QMessageBox, QProgressBar, QPushButton, QStackedWidget, QToolButton,
+                               QMessageBox, QPushButton, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..core import faces as fc
@@ -15,7 +15,7 @@ from ..core.fsutil import real_path
 from ..core.tags import clean_name
 from .tags_ui import Tags
 from .tasks import Task
-from .widgets import run_modal, segmented
+from .widgets import ProgressBar, run_modal, segmented
 
 
 REFRESH_DELAY_MS = 150  # attesa per raccogliere più modifiche in un solo aggiornamento
@@ -490,8 +490,8 @@ class PeoplePage(QWidget):
         self.cancel_btn = QPushButton("Interrompi")
         self.cancel_btn.clicked.connect(lambda: self.task and self.task.cancel())
         self.cancel_btn.hide()
-        self.progress = QProgressBar()
-        self.progress.setFixedWidth(200)
+        self.progress = ProgressBar()
+        self.progress.setFixedWidth(240)
         self.progress.hide()
         self.threshold = QComboBox()
         for name, value in fc.THRESHOLDS.items():
@@ -596,6 +596,7 @@ class PeoplePage(QWidget):
         tab = max(0, self.tabs.checkedId())
         lst = (self.people, self.unknown)[tab]
         if lst.count():
+            self.analyze_btn.show()
             self.stack.setCurrentIndex(tab)
             return
         scanned = self.service.store.stats()[0]
@@ -616,6 +617,7 @@ class PeoplePage(QWidget):
         self.empty_body.setFixedHeight(self.empty_body.heightForWidth(self.empty_body.width()))
         self.empty_btn.setVisible(scanned == 0 and self.service.available())
         self.empty_btn.setEnabled(not self.service.is_busy())
+        self.analyze_btn.setVisible(self.empty_btn.isHidden())  # un solo pulsante «Analizza» per volta
         self.stack.setCurrentIndex(2)
 
     def _on_threshold(self):
@@ -643,6 +645,7 @@ class PeoplePage(QWidget):
             self.unknown.clear()
             self._fill_pos = 0
             self._fill_unknown()
+        self.clear_btn.setEnabled(bool(scanned or total or persons) or self.service.is_busy())
         self.tab_btns[0].setText(f"Persone ({len(persons)})")
         self.tab_btns[1].setText(f"Da identificare ({len(self._groups)})")
         self._sync_stack()
@@ -671,6 +674,7 @@ class PeoplePage(QWidget):
         """Un'analisi alla volta: anche quella avviata da Organizza blocca «Analizza»."""
         self.analyze_btn.setEnabled(not busy and self.service.available())
         self.empty_btn.setEnabled(not busy)
+        self.clear_btn.setEnabled(busy or any(self.service.store.stats()) or bool(self.service.store.persons()))
         if busy and self.task is None:
             self.status.emit("Riconoscimento dei volti in corso in Organizza…")
 

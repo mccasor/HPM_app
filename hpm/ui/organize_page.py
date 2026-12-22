@@ -7,7 +7,7 @@ from datetime import datetime
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QRadioButton, QScrollArea, QToolButton, QVBoxLayout,
+                               QPushButton, QRadioButton, QScrollArea, QToolButton, QVBoxLayout,
                                QWidget)
 
 from ..core import duplicates, naming, organizer
@@ -15,7 +15,7 @@ from .duplicates_dialog import DuplicatesDialog
 from .tags_ui import TagPhotosDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
-from .widgets import run_modal
+from .widgets import ProgressBar, run_modal
 
 SENSITIVITY_LABELS = [
     ("Solo identiche", duplicates.SENSITIVITY["identiche"]),
@@ -182,7 +182,7 @@ class OrganizePage(QWidget):
         self.cancel_btn = QPushButton("Annulla")
         self.cancel_btn.clicked.connect(self.cancel)
         self.cancel_btn.hide()
-        self.progress = QProgressBar()
+        self.progress = ProgressBar()
         self.progress.hide()
         self.phase = QLabel()
         self.phase.setObjectName("hint")

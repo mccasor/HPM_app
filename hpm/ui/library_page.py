@@ -6,14 +6,14 @@ import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QInputDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.fsutil import inside, move_to_trash
 from ..core import thumbs
-from ..core.library import DateCache, Entry, group_by_month, scan_library
+from ..core.library import DateCache, Entry, changes_since, group_by_month, scan_library
 from ..core.media import MONTH_NAMES
 from ..core.tags import FAVORITE, clean_name
 from ..core.private import is_private, make_private, make_public, private_dir
@@ -127,6 +127,48 @@ class Breadcrumb(QWidget):
         self.lay.addStretch(1)
 
 
+def changes_text(new: list[str], missing: list[str]) -> str:
+    """Es. «12 nuovi, 3 mancanti» (solo quello che c'è)."""
+    parts = []
+    if new:
+        parts.append(f"{len(new)} {'nuovo' if len(new) == 1 else 'nuovi'}")
+    if missing:
+        parts.append(f"{len(missing)} {'mancante' if len(missing) == 1 else 'mancanti'}")
+    return ", ".join(parts)
+
+
+class ChangesDialog(QDialog):
+    """Elenco dei file nuovi e mancanti dall'ultima apertura della libreria."""
+
+    def __init__(self, root: str, new: list[str], missing: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("File nuovi e mancanti")
+        self.resize(640, 480)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setUniformRowHeights(True)
+        for title, paths in (("Nuovi", new), ("Mancanti", missing)):
+            if not paths:
+                continue
+            top = QTreeWidgetItem([f"{title}   ({len(paths)})"])
+            top.addChildren([QTreeWidgetItem([os.path.relpath(p, root)]) for p in paths])
+            self.tree.addTopLevelItem(top)
+            top.setExpanded(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.addWidget(self.tree, 1)
+        if missing:
+            note = QLabel("I file mancanti sono stati spostati, rinominati o eliminati fuori da HPM. "
+                          "Le loro etichette e i volti restano salvati.")
+            note.setObjectName("hint")
+            note.setWordWrap(True)
+            lay.addWidget(note)
+        buttons = QDialogButtonBox()
+        buttons.addButton("Chiudi", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+
 class LibraryPage(QWidget):
     status = Signal(str)
     deleted = Signal(list)  # file spostati nel cestino
@@ -144,6 +186,9 @@ class LibraryPage(QWidget):
         self.public: list[Entry] = []   # senza le private: Raccolta, Per data, Etichette, Persone
         self.index: FolderIndex | None = None
         self.folder = ""
+        self.unreachable = ""  # cartella che non si è potuta aprire (es. disco scollegato): «Aggiorna» riprova
+        self.changes: tuple[list[str], list[str]] = ([], [])  # file nuovi e mancanti dall'ultima apertura
+        self._quiet = False    # la prossima lettura non segnala i file cambiati (li ha spostati HPM)
         self.task: Task | None = None
 
         # barra superiore
@@ -153,7 +198,7 @@ class LibraryPage(QWidget):
         choose.setObjectName("primary")
         choose.clicked.connect(self.choose_root)
         self.refresh_btn = QPushButton("Aggiorna")
-        self.refresh_btn.clicked.connect(lambda: self.load(self.root))
+        self.refresh_btn.clicked.connect(lambda: self.refresh())
         self.mode_group = QButtonGroup(self)
         for i, name in enumerate(("Cartelle", "Raccolta", "Per data", "Etichette")):
             b = QToolButton()
@@ -161,7 +206,7 @@ class LibraryPage(QWidget):
             b.setCheckable(True)
             b.setObjectName("segment")
             self.mode_group.addButton(b, i)
-        modes = segmented(self.mode_group.buttons())
+        self.modes = modes = segmented(self.mode_group.buttons())
         self.mode_group.idClicked.connect(self.set_mode)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(90, 400)
@@ -290,6 +335,7 @@ class LibraryPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addLayout(bar)
+        lay.addWidget(self._make_changes_bar())
         lay.addWidget(self._make_selection_bar())
         lay.addWidget(self.stack, 1)
 
@@ -299,8 +345,36 @@ class LibraryPage(QWidget):
         self.mode_group.button(mode).setChecked(True)
         self.stack.setCurrentWidget(self.empty)
         self._on_zoom(self.zoom.value())
+        self._sync_controls()
 
     # ------------------------------------------------------------------
+    def _sync_controls(self):
+        """Senza una libreria aperta, i comandi che non farebbero nulla sono spenti."""
+        for w in (self.modes, self.zoom):
+            w.setEnabled(self.index is not None)
+        self.refresh_btn.setEnabled(bool(self.root or self.unreachable))
+
+    def _make_changes_bar(self) -> QWidget:
+        """Avviso con i file nuovi o mancanti dall'ultima apertura."""
+        self.changes_bar = QWidget()
+        self.changes_bar.setObjectName("changesBar")
+        self.changes_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.changes_label = QLabel()
+        show_b, close_b = QPushButton("Mostra elenco…"), QPushButton("Chiudi")
+        show_b.clicked.connect(lambda: run_modal(ChangesDialog(self.root, *self.changes, self.window())))
+        close_b.clicked.connect(self.changes_bar.hide)
+        l = QHBoxLayout(self.changes_bar)
+        l.setContentsMargins(16, 6, 16, 6)
+        l.addWidget(self.changes_label)
+        l.addSpacing(8)
+        l.addWidget(show_b)
+        l.addStretch(1)
+        l.addWidget(close_b)
+        for b in (show_b, close_b):
+            b.setProperty("compact", True)
+        self.changes_bar.hide()
+        return self.changes_bar
+
     def _make_selection_bar(self) -> QWidget:
         """Barra che compare quando ci sono foto selezionate, con le azioni possibili."""
         self.sel_bar = QWidget()
@@ -436,6 +510,7 @@ class LibraryPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         if done:
+            self.dates.update_seen(self.root, removed=done)  # tolti da HPM: non sono «mancanti»
             self._remove_entries(done)
             self.tags.forget(done)
             self.deleted.emit(done)
@@ -467,6 +542,8 @@ class LibraryPage(QWidget):
                 if src in mtimes:
                     self.provider.discard(src, mtimes[src])
             self.dates.forget([src for src, _dst in done])
+            self.dates.update_seen(self.root, removed=[src for src, _dst in done],
+                                   added=[dst for _src, dst in done if not is_private(dst, self.root)])
             self.moved.emit(done)
             new_path = dict(done)
             old = {e.path: e for e in self.entries}
@@ -563,9 +640,33 @@ class LibraryPage(QWidget):
         if d:
             self.load(d)
 
-    def load(self, root: str):
-        if not root or not os.path.isdir(root):
+    def refresh(self):
+        """Rilegge la libreria aperta, o riprova con la cartella che non era raggiungibile."""
+        root = self.root or self.unreachable
+        if root:
+            self.load(root)
+        else:
+            self.status.emit("Scegli prima una cartella")
+
+    def _show_unreachable(self, root: str):
+        """La cartella non c'è (es. disco esterno scollegato): lo si dice, senza dare per mancanti le foto."""
+        self.status.emit(f"Cartella non raggiungibile: {root}")
+        if self.index is None:
+            self.unreachable = root
+            self.root_label.setText(root)
+            self.empty.setText("La cartella della libreria non è raggiungibile.\n"
+                               "Se è su un disco esterno o di rete, collegalo e premi «Aggiorna».\n"
+                               "Etichette e volti restano salvati.")
+        self._sync_controls()
+
+    def load(self, root: str, quiet: bool = False):
+        """Legge la libreria. `quiet`: i file sono appena stati spostati da HPM, non vanno segnalati."""
+        if not root:
             return
+        if not os.path.isdir(root):
+            self._show_unreachable(root)
+            return
+        self._quiet = self._quiet or quiet
         if self.task:
             self.task.cancel()
         # self.root resta quello della libreria mostrata finché la nuova non è pronta: le azioni
@@ -582,22 +683,31 @@ class LibraryPage(QWidget):
             errors: list = []
             entries = scan_library(root, self.dates, progress=lambda d, t: task.report("", d, t),
                                    cancelled=task.is_cancelled, errors=errors)
+            if not os.path.isdir(root):  # disco scollegato durante la lettura: l'elenco non è completo
+                raise OSError("cartella non raggiungibile")
+            seen = self.dates.last_seen(root)
+            public = [e.path for e in entries if not is_private(e.path, root)]
+            changes = (public, []) if seen is None else changes_since(
+                seen, public, [e.filename for e in errors if e.filename])
             # etichette di foto spostate o rinominate fuori dall'app
             relinked = self.tags.store.relink(e.path for e in entries) if entries else 0
             thumbs.prune(self.provider.cache_dir)  # la cache delle miniature non cresce all'infinito
-            return entries, relinked, len(errors)
+            return entries, relinked, len(errors), changes, seen is None
 
         task = Task(work)
         # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
         task.progress.connect(lambda *a, t=task: t is self.task and self._on_progress(*a))
         task.finished.connect(lambda entries, t=task: self._on_loaded(t, root, entries))
-        task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(msg))
+        task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(root, msg))
         self.task = task.start()
 
-    def _load_failed(self, msg: str):
+    def _load_failed(self, root: str, msg: str):
         self.task = None
         self.root_label.setText(self.root or "Nessuna cartella scelta")
         self.progress.hide()
+        if not os.path.isdir(root):
+            self._show_unreachable(root)
+            return
         self.status.emit(f"Errore: {msg}")
         if self.index is None:
             self.empty.setText("Impossibile leggere la cartella. Scegline un'altra.")
@@ -610,17 +720,31 @@ class LibraryPage(QWidget):
     def _on_loaded(self, task, root: str, result):
         if task is not self.task:
             return
-        entries, relinked, unreadable = result
+        entries, relinked, unreadable, (new, missing), first_time = result
         self.task = None
         self.root = root
+        self.unreachable = ""
         self.settings.setValue("library_root", root)
+        if self.index is None:  # all'avvio si riapre anche la sottocartella
+            saved = str(self.settings.value("library_folder", "") or "")
+            if saved and inside(saved, root):
+                self.folder = os.path.normpath(saved)
+        self.dates.update_seen(root, added=new, removed=missing)
+        report = not first_time and not self._quiet
+        self._quiet = False
+        self.changes = (new, missing) if report else ([], [])
+        text = changes_text(*self.changes)
+        self.changes_label.setText(f"Dall'ultima apertura: {text}")
+        self.changes_bar.setVisible(bool(text))
         self.provider.retry_failed()
         self.progress.hide()
         self._set_entries(entries)
         if unreadable:
             self.status.emit(f"{len(self.public)} foto e video · {unreadable} "
                              f"{'cartella non leggibile' if unreadable == 1 else 'cartelle non leggibili'} "
-                             "(permessi)")
+                             "(permessi)" + (f" · {text}" if text else ""))
+        elif text:
+            self.status.emit(f"{len(self.public)} foto e video · {text}")
         if relinked:
             self.tags.changed.emit()
 
@@ -631,8 +755,9 @@ class LibraryPage(QWidget):
         videos = sum(1 for e in self.public if e.is_video)
         self.status.emit(f"{len(self.public) - videos} foto e {videos} video")
         keep_folder = self.folder if self.folder and inside(self.folder, self.root) else self.root
-        if not os.path.isdir(keep_folder):
-            keep_folder = self.root
+        while keep_folder != self.root and not os.path.isdir(keep_folder):  # sparita: la più vicina sopra
+            up = os.path.dirname(keep_folder)
+            keep_folder = up if inside(up, self.root) and up != keep_folder else self.root
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value() if keep_folder == self.folder else 0
         self.open_folder(keep_folder)
@@ -642,6 +767,7 @@ class LibraryPage(QWidget):
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._fill_tags()
         self.set_mode(self.mode_group.checkedId())
+        self._sync_controls()
 
     def set_mode(self, mode: int):
         self.settings.setValue("library_mode", mode)
@@ -657,6 +783,8 @@ class LibraryPage(QWidget):
         if not self.index:
             return
         self.folder = os.path.normpath(folder)
+        # «private» non si riapre da sola al prossimo avvio
+        self.settings.setValue("library_folder", self.root if is_private(self.folder, self.root) else self.folder)
         self.crumbs.set_path(self.root, self.folder)
         self.folder_grid.set_items(self.index.items_in(self.folder))
 

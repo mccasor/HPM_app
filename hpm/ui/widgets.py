@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
 
 
 def run_modal(dlg) -> int:
@@ -25,6 +25,40 @@ def segmented(buttons: list[QWidget]) -> QWidget:
         lay.addWidget(b)
     box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     return box
+
+
+class ProgressBar(QWidget):
+    """Barra di avanzamento sottile con la percentuale a destra. L'etichetta ha larghezza fissa,
+    così la barra non si sposta passando da 9% a 100%."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.percent = QLabel()
+        self.percent.setObjectName("percent")
+        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.percent.ensurePolished()
+        self.percent.setFixedWidth(self.percent.fontMetrics().horizontalAdvance("100%") + 6)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(self.bar, 1)
+        lay.addWidget(self.percent)
+
+    def setRange(self, low: int, high: int):
+        self.bar.setRange(low, high)
+        self._show_percent()
+
+    def setValue(self, value: int):
+        self.bar.setValue(value)
+        self._show_percent()
+
+    def _show_percent(self):
+        low, high = self.bar.minimum(), self.bar.maximum()
+        done = self.bar.value() - low
+        # (0, 0) è l'attesa senza un totale: niente percentuale
+        self.percent.setText(f"{max(0, done) * 100 // (high - low)}%" if high > low else "")
 
 
 class ElidedLabel(QLabel):

@@ -29,6 +29,8 @@ QMainWindow, QDialog, QWidget { background: #1e1e1e; }
 QScrollArea { border: none; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #1e1e1e; }
 QStatusBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.35); font-size: 11px; }
+QStatusBar::item { border: none; }
+#version { background: transparent; color: rgba(255, 255, 255, 0.55); font-size: 11px; padding-right: 6px; }
 QMenuBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.88); }
 QMenuBar::item { background: transparent; padding: 4px 10px; border-radius: 6px; }
 QMenuBar::item:selected { background: rgba(255, 255, 255, 0.10); }
@@ -61,6 +63,7 @@ QPushButton:focus, QToolButton:focus { border-color: #0a84ff; }
 QPushButton#primary:focus { border-color: rgba(255, 255, 255, 0.70); }
 QPushButton#danger { color: #ff453a; }
 QPushButton#danger:hover { background: rgba(255, 69, 58, 0.22); color: #ff6961; }
+QPushButton#danger:disabled { color: rgba(255, 69, 58, 0.35); }
 QPushButton[compact="true"] { padding: 0 12px; min-height: 22px; border-radius: 12px; font-size: 12px; }
 QPushButton#crumb { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0 6px;
     color: rgba(255, 255, 255, 0.55); font-size: 13px; }
@@ -75,6 +78,7 @@ QToolButton#segment { background: transparent; border: 1px solid transparent; bo
 QToolButton#segment:checked { background: rgba(255, 255, 255, 0.24); color: #ffffff; font-weight: 600; }
 QToolButton#segment:hover:!checked { color: #ffffff; }
 QToolButton#segment:focus { border-color: #0a84ff; }
+QToolButton#segment:disabled { background: transparent; color: rgba(255, 255, 255, 0.25); }
 QToolButton#trashBtn { background: rgba(255, 255, 255, 0.10); border: 1px solid transparent; border-radius: 14px;
     padding: 0; }
 QToolButton#trashBtn:hover { background: rgba(255, 69, 58, 0.30); }
@@ -137,6 +141,8 @@ QSlider::groove:horizontal { height: 4px; background: rgba(255, 255, 255, 0.15);
 QSlider::handle:horizontal { background: #f2f2f2; width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; }
 QSlider::handle:horizontal:focus { background: #ffffff; border: 1px solid #0a84ff; }
 QSlider::sub-page:horizontal { background: #0a84ff; border-radius: 2px; }
+QSlider::handle:horizontal:disabled { background: #5a5a5c; }
+QSlider::sub-page:horizontal:disabled { background: rgba(255, 255, 255, 0.15); }
 
 #datePopup { background: rgba(40, 40, 42, 230); color: white; border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 16px; padding: 6px 16px; font-size: 15px; font-weight: 600; }
@@ -145,9 +151,12 @@ QSlider::sub-page:horizontal { background: #0a84ff; border-radius: 2px; }
 #emptyHint { color: rgba(255, 255, 255, 0.35); font-size: 17px; }
 #pageTitle { font-size: 26px; font-weight: 700; color: #ffffff; }
 #hint { color: rgba(255, 255, 255, 0.55); }
+#percent { color: rgba(255, 255, 255, 0.75); background: transparent; }
 #preview { color: #64d2ff; font-family: Menlo, Consolas, monospace; font-size: 12px; }
 #warn { color: #ff9f0a; }
 #selectionBar { background: rgba(10, 132, 255, 0.16); border-bottom: 1px solid rgba(10, 132, 255, 0.30); }
+#changesBar { background: rgba(255, 255, 255, 0.06); border-bottom: 1px solid rgba(255, 255, 255, 0.10); }
+#changesBar QLabel { background: transparent; }
 #selectionBar QLabel { color: #ffffff; font-weight: 600; background: transparent; }
 #runBar { background: #252525; border-top: 1px solid rgba(0, 0, 0, 0.6); }
 #runBar QLabel { background: transparent; }

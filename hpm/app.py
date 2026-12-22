@@ -105,7 +105,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.nav)
         lay.addWidget(self.pages, 1)
         self.setCentralWidget(central)
-        self.statusBar().showMessage(f"{APP_NAME} {__version__}")
+        # sempre visibile in basso a destra: i messaggi di stato non la coprono
+        self.version_label = QLabel(f"v{__version__}")
+        self.version_label.setObjectName("version")
+        self.version_label.setToolTip(f"{APP_NAME}, versione {__version__}")
+        self.statusBar().addPermanentWidget(self.version_label)
         self.update_task: Task | None = None
         self.install_task: Task | None = None  # download e preparazione di un aggiornamento
         self._build_menus()
@@ -117,11 +121,8 @@ class MainWindow(QMainWindow):
             self.resize(1280, 820)
 
         root = self.settings.value("library_root", "")
-        if root and os.path.isdir(root):
-            self.nav.setCurrentRow(0)
-            self.library.load(root)
-        else:
-            self.nav.setCurrentRow(1 if not root else 0)
+        self.nav.setCurrentRow(0 if root else 1)
+        self.library.load(root)  # se non è raggiungibile (es. disco scollegato) la pagina lo dice
         if self.settings.value("updates/auto", True, type=bool):
             QTimer.singleShot(3000, lambda: self.check_updates(manual=False))
 
@@ -141,7 +142,7 @@ class MainWindow(QMainWindow):
 
         file_m = mb.addMenu("File")
         action(file_m, "Scegli la cartella della libreria…", self._choose_library, "Ctrl+O")
-        action(file_m, "Aggiorna la libreria", lambda: self.library.root and self.library.load(self.library.root))
+        action(file_m, "Aggiorna la libreria", lambda: self.library.refresh())
         file_m.addSeparator()
         action(file_m, "Preferenze…", self.show_preferences, QKeySequence.StandardKey.Preferences,
                QAction.MenuRole.PreferencesRole)
@@ -358,12 +359,12 @@ class MainWindow(QMainWindow):
     def _after_organize(self, source: str, dest: str):
         root = self.library.root
         if not root:
-            self.library.load(dest)
+            self.library.load(dest, quiet=True)
             return
         # la libreria cambia se dei file sono entrati (destinazione) o usciti (origine): basta
         # che una delle due cartelle si sovrapponga alla libreria, sopra o sotto la sua radice
         if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
-            self.library.load(root)
+            self.library.load(root, quiet=True)
 
     def _after_delete(self, paths: list[str]):
         self.faces.store.forget(paths)
