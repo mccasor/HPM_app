@@ -1,5 +1,21 @@
 import os
 
+from PySide6.QtWidgets import QProxyStyle, QStyle
+
+SPACING = 8   # tra controlli vicini; tra gruppi si aggiunge addSpacing(SPACING), cioe' 16px
+
+
+class Style(QProxyStyle):
+    """Fusion con la spaziatura dei layout uguale ovunque (Fusion di suo usa 6px)."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric in (QStyle.PixelMetric.PM_LayoutHorizontalSpacing, QStyle.PixelMetric.PM_LayoutVerticalSpacing):
+            return SPACING
+        return super().pixelMetric(metric, option, widget)
+
 STYLE_TEMPLATE = """
 * { font-size: 13px; color: #e8e8ec; }
 QMainWindow, QDialog, QWidget { background: #1b1c20; }
@@ -12,35 +28,50 @@ QToolTip { background: #2b2d33; color: #f0f0f3; border: 1px solid #3a3d45; paddi
 #nav::item:hover:!selected { background: #202228; }
 #nav::item:focus { border: 1px solid #6f9bff; }
 
-QPushButton { background: #2b2d34; border: 1px solid #383b44; border-radius: 7px; padding: 6px 14px; }
+/* CTA e campi: un solo sistema.
+   altezza 32px (compatti 26px, scelte nei dialoghi 40px) - bordo 1px - raggio 6px
+   padding orizzontale 14px (compatti 10px) - bottoni solo icona 32x32
+   8px tra controlli vicini (layout), 16px tra gruppi.
+   Le etichette (chip e suggerimenti) sono pillole: raggio = meta' altezza.
+   min-height e' l'altezza del contenuto: + 2px di bordo. */
+QPushButton { background: #2b2d34; border: 1px solid #383b44; border-radius: 6px; padding: 0 14px;
+    min-height: 30px; }
 QPushButton:hover { background: #343741; }
 QPushButton:pressed { background: #252830; }
 QPushButton:disabled { color: #777; }
 QPushButton#primary { background: #3d7bfd; border-color: #3d7bfd; color: white; font-weight: 600; }
-QPushButton#primary:hover { background: #5a8fff; }
+QPushButton#primary:hover { background: #5a8fff; border-color: #5a8fff; }
 QPushButton:focus, QToolButton:focus { border-color: #6f9bff; }
 QPushButton#primary:focus { border-color: #b9cdff; }
 QPushButton#danger { color: #ff9a9a; }
 QPushButton#danger:hover { background: #5a2328; border-color: #c0444f; color: white; }
 QPushButton#primary:disabled { background: #2f4470; border-color: #2f4470; color: #aab; }
-QPushButton#small { padding: 3px 10px; font-size: 12px; }
-QPushButton#crumb { background: transparent; border: none; padding: 4px 6px; color: #9fb8ff; font-size: 14px; }
+QPushButton[compact="true"] { padding: 0 10px; min-height: 24px; font-size: 12px; }
+QPushButton#crumb { background: transparent; border: 1px solid transparent; padding: 0 6px; color: #9fb8ff;
+    font-size: 14px; }
 QPushButton#crumb:hover { text-decoration: underline; }
+QPushButton#crumb:focus { border-color: #6f9bff; }
 QPushButton#crumb:disabled { color: #f0f0f3; font-weight: 600; }
 #crumbSep { color: #666a75; font-size: 14px; }
 
-QToolButton#segment { background: #24262c; border: 1px solid #383b44; padding: 6px 14px; }
+QToolButton#segment { background: #24262c; border: 1px solid #383b44; border-radius: 0; padding: 0 14px;
+    min-height: 30px; max-height: 30px; }
+QToolButton#segment[seg="first"] { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+QToolButton#segment[seg="last"] { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+QToolButton#segment[seg="mid"], QToolButton#segment[seg="last"] { border-left: none; }
 QToolButton#segment:checked { background: #3d7bfd; border-color: #3d7bfd; color: white; }
 QToolButton#segment:hover:!checked { background: #2e3138; }
 QToolButton#segment:focus { border-color: #6f9bff; }
-QToolButton#trashBtn { background: #24262c; border: 1px solid #383b44; border-radius: 6px;
-    padding: 5px 9px; }
+QToolButton#trashBtn { background: #24262c; border: 1px solid #383b44; border-radius: 6px; padding: 0; }
 QToolButton#trashBtn:hover { background: #5a2328; border-color: #c0444f; }
 QToolButton#trashBtn:focus { border-color: #6f9bff; }
 QToolButton#trashBtn:disabled { background: transparent; border-color: #2c2f36; color: #555; }
 
 QLineEdit, QComboBox, QPlainTextEdit { background: #24262c; border: 1px solid #383b44; border-radius: 6px;
-    padding: 5px 8px; selection-background-color: #3d7bfd; }
+    padding: 0 8px; selection-background-color: #3d7bfd; }
+QLineEdit, QComboBox { min-height: 30px; }
+QPlainTextEdit { padding: 6px 8px; }
+QComboBox::drop-down { border: none; width: 24px; }
 QComboBox QAbstractItemView { background: #24262c; border: 1px solid #383b44; selection-background-color: #3d7bfd; }
 QLineEdit:focus, QComboBox:focus { border-color: #3d7bfd; }
 QGroupBox { border: 1px solid #2d3037; border-radius: 10px; margin-top: 18px; padding: 16px 14px 10px 14px;
@@ -94,7 +125,7 @@ QSlider::sub-page:horizontal { background: #3d7bfd; border-radius: 2px; }
 #selectionBar QLabel { color: #ffffff; font-weight: 600; background: transparent; }
 #runBar { background: #17181b; border-top: 1px solid #26282e; }
 #runBar QLabel { background: transparent; }
-QToolButton#disclosure { background: transparent; border: none; color: #9fb8ff; padding: 2px 0; }
+QToolButton#disclosure { background: transparent; border: none; color: #9fb8ff; padding: 2px 0; min-height: 0; }
 QToolButton#disclosure:hover { text-decoration: underline; }
 #emptyTitle { font-size: 18px; font-weight: 600; color: #e8e8ec; }
 
@@ -102,7 +133,8 @@ QToolButton#disclosure:hover { text-decoration: underline; }
 #viewerBar { background: #141518; border-bottom: 1px solid #222; }
 #viewerTitle { font-size: 14px; font-weight: 600; }
 #viewerCounter { color: #9a9eaa; }
-QPushButton#viewerNav { font-size: 24px; font-weight: 600; padding: 0 0 3px 0; }
+QPushButton#viewerNav, QPushButton#iconBtn { padding: 0; }
+QPushButton#viewerNav { font-size: 20px; font-weight: 600; padding-bottom: 2px; }
 
 #tagTitle { font-weight: 600; font-size: 14px; padding-bottom: 4px; }
 #tagHeader { font-size: 15px; font-weight: 600; padding: 10px 14px; }
@@ -117,9 +149,10 @@ QPushButton#viewerNav { font-size: 24px; font-weight: 600; padding: 0 0 3px 0; }
 #chip { background: #3a3220; border: 1px solid #806a2e; border-radius: 13px; }
 #chipPartial { background: #26282e; border: 1px dashed #806a2e; border-radius: 13px; }
 #chip QLabel, #chipPartial QLabel { color: #ffe3a3; background: transparent; }
-QPushButton#chipBtn { background: transparent; border: none; padding: 0 6px; color: #d9c08a; font-weight: 700; }
+QPushButton#chipBtn { background: transparent; border: none; padding: 0 6px; min-height: 0; color: #d9c08a; font-weight: 700; }
 QPushButton#chipBtn:hover { color: white; }
-QPushButton#suggestion { background: #24262c; border: 1px solid #3d4049; border-radius: 13px; padding: 4px 12px;
+QPushButton#suggestion { background: #24262c; border: 1px solid #3d4049; border-radius: 13px; padding: 0 10px;
+    min-height: 24px;
     color: #cfd3dc; }
 QPushButton#suggestion:hover { border-color: #806a2e; color: #ffe3a3; }
 
@@ -128,7 +161,7 @@ QPushButton#suggestion:hover { border-color: #806a2e; color: #ffe3a3; }
 #faceList::item:selected { background: #2a3550; }
 #faceList::item:hover:!selected { background: #22242a; }
 #faceList::item:focus { border: 1px solid #6f9bff; }
-QPushButton#choice { text-align: left; padding: 8px 14px; font-size: 14px; }
+QPushButton#choice { text-align: left; padding: 0 14px; min-height: 38px; font-size: 14px; }
 QPushButton#choice:hover { border-color: #3d7bfd; }
 
 #dupHead { font-size: 14px; padding: 4px 2px 8px 2px; }

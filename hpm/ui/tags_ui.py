@@ -50,7 +50,7 @@ class Tags(QObject):
 class FlowLayout(QLayout):
     """Dispone i widget in righe che vanno a capo."""
 
-    def __init__(self, parent=None, spacing=6):
+    def __init__(self, parent=None, spacing=8):
         super().__init__(parent)
         self._items = []
         self.setSpacing(spacing)
@@ -146,7 +146,7 @@ class TagPanel(QWidget):
         lay.addWidget(self.title)
         lay.addWidget(self.current)
         lay.addLayout(row)
-        lay.addSpacing(6)
+        lay.addSpacing(8)
         lay.addWidget(sugg_t)
         lay.addWidget(self.sugg)
         lay.addStretch(1)
@@ -182,6 +182,7 @@ class TagPanel(QWidget):
             chip = QWidget()
             chip.setObjectName("chipPartial" if partial else "chip")
             chip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+            chip.setFixedHeight(26)
             cl = QHBoxLayout(chip)
             cl.setContentsMargins(10, 3, 4, 3)
             cl.setSpacing(4)

@@ -14,7 +14,7 @@ from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
 from .ui.icons import library_icon, organize_icon, people_icon
-from .ui.style import style_sheet
+from .ui.style import Style, style_sheet
 from .ui.tags_ui import Tags
 
 APP_NAME = "Home Photo Manager"
@@ -118,7 +118,7 @@ def main() -> int:
     app.setOrganizationName(APP_NAME)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
-    app.setStyle("Fusion")
+    app.setStyle(Style())
     cache = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
     app.setStyleSheet(style_sheet(os.path.join(cache, "ui")))
     icon = resource_path("icon.png")

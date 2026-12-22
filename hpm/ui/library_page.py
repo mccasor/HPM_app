@@ -19,7 +19,7 @@ from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, open_with_default_app, reveal_in_file_manager
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, mark_segments
 
 
 def trash_icon(px: int = 36) -> QIcon:
@@ -155,6 +155,7 @@ class LibraryPage(QWidget):
             b.setObjectName("segment")
             self.mode_group.addButton(b, i)
             modes.addWidget(b)
+        mark_segments(self.mode_group.buttons())
         self.mode_group.idClicked.connect(self.set_mode)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(90, 400)
@@ -166,6 +167,7 @@ class LibraryPage(QWidget):
         self.trash_btn.setObjectName("trashBtn")
         self.trash_btn.setIcon(trash_icon())
         self.trash_btn.setIconSize(QSize(18, 18))
+        self.trash_btn.setFixedSize(32, 32)
         self.trash_btn.setToolTip("Sposta nel cestino le foto selezionate (Canc)")
         self.trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.trash_btn.setEnabled(False)
@@ -177,19 +179,20 @@ class LibraryPage(QWidget):
 
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 12, 16, 8)
+        bar.setSpacing(8)   # dentro un layout a spaziatura 0 la erediterebbe
         bar.addWidget(choose)
         bar.addWidget(self.refresh_btn)
-        bar.addSpacing(10)
+        bar.addSpacing(8)
         bar.addWidget(self.root_label, 1)
         bar.addWidget(self.progress)
-        bar.addSpacing(10)
+        bar.addSpacing(8)
         self.view_count = QLabel()
         self.view_count.setObjectName("viewCount")
         self.view_count.setToolTip("Elementi nella vista corrente")
         bar.addWidget(self.view_count)
-        bar.addSpacing(10)
+        bar.addSpacing(8)
         bar.addLayout(modes)
-        bar.addSpacing(14)
+        bar.addSpacing(8)
         for icon, tip, pos in ((small_photo_icon(), "Miniature più piccole", 0),
                                (large_photo_icon(), "Miniature più grandi", 1)):
             lbl = QLabel()
@@ -198,7 +201,7 @@ class LibraryPage(QWidget):
             if pos:
                 bar.addWidget(self.zoom)
             bar.addWidget(lbl)
-        bar.addSpacing(6)
+        bar.addSpacing(8)
         bar.addWidget(self.trash_btn)
 
         # modalità Cartelle
@@ -313,12 +316,12 @@ class LibraryPage(QWidget):
         l = QHBoxLayout(self.sel_bar)
         l.setContentsMargins(16, 6, 16, 6)
         l.addWidget(self.sel_count)
-        l.addSpacing(12)
+        l.addSpacing(8)
         for b in (open_b, tag_b, self.private_b, trash_b):
-            b.setObjectName(b.objectName() or "small")
+            b.setProperty("compact", True)
             l.addWidget(b)
         l.addStretch(1)
-        clear_b.setObjectName("small")
+        clear_b.setProperty("compact", True)
         l.addWidget(clear_b)
         self.sel_bar.hide()
         return self.sel_bar

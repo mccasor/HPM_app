@@ -127,7 +127,7 @@ class DuplicatesDialog(QDialog):
             title.addStretch(1)
             for text, mode in (("Solo la migliore", "best"), ("Tutte", "all"), ("Nessuna", "none")):
                 b = QPushButton(text)
-                b.setObjectName("small")
+                b.setProperty("compact", True)
                 b.clicked.connect(lambda _=False, gi=gi, mode=mode: self._set_group(gi, mode))
                 title.addWidget(b)
             box_l.addLayout(title)

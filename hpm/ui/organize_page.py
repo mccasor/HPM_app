@@ -190,6 +190,7 @@ class OrganizePage(QWidget):
         self.log.setPlaceholderText("Qui comparirà il resoconto delle operazioni.")
         self.log.setMinimumHeight(140)
         run_row = QHBoxLayout()
+        run_row.setSpacing(8)
         run_row.addWidget(self.go)
         run_row.addWidget(self.cancel_btn)
         run_row.addWidget(self.progress, 3)

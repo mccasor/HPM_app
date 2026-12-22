@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QLabel, QSizePolicy
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+
+
+def mark_segments(buttons: list[QWidget]) -> None:
+    """Segna primo, mezzo e ultimo di un controllo segmentato: lo stile arrotonda solo gli estremi."""
+    for i, b in enumerate(buttons):
+        b.setProperty("seg", "first" if i == 0 else "last" if i == len(buttons) - 1 else "mid")
 
 
 class ElidedLabel(QLabel):

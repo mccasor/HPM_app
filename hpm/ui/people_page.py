@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QComp
 from ..core import faces as fc
 from .tags_ui import Tags
 from .tasks import Task
+from .widgets import mark_segments
 
 
 class FaceService(QObject):
@@ -469,7 +470,7 @@ class PeoplePage(QWidget):
         bar.addWidget(self.progress)
         bar.addStretch(1)
         bar.addWidget(self.threshold)
-        bar.addSpacing(18)
+        bar.addSpacing(8)
         bar.addWidget(clear)
 
         self.tabs = QButtonGroup(self)
@@ -484,6 +485,7 @@ class PeoplePage(QWidget):
             self.tabs.addButton(b, i)
             seg.addWidget(b)
             self.tab_btns.append(b)
+        mark_segments(self.tab_btns)
         seg.addStretch(1)
         self.tab_btns[0].setChecked(True)
 
