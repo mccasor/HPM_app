@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write   # per creare la release e allegare i file
+
 jobs:
   build:
     strategy:
@@ -62,6 +65,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          # note della versione dai commit; l'app le mostra nella finestra dell'aggiornamento
+          generate_release_notes: true
           files: |
             dist/*.exe
             dist/*.dmg

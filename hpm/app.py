@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
-
+import tempfile
 import time
 
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from . import __version__
 from .core.fsutil import inside
@@ -105,6 +107,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"{APP_NAME} {__version__}")
         self.update_task: Task | None = None
+        self.install_task: Task | None = None  # download e preparazione di un aggiornamento
         self._build_menus()
 
         geo = self.settings.value("geometry")
@@ -233,21 +236,116 @@ class MainWindow(QMainWindow):
         self.update_task.start()
 
     def _on_update_info(self, rel, manual: bool):
-        from .core import updates
+        from .core import selfupdate, updates
         self.settings.setValue("updates/last_check", time.time())
-        if updates.is_newer(rel.version, __version__):
-            box = QMessageBox(QMessageBox.Icon.Information, "Aggiornamento disponibile",
-                              f"È disponibile {APP_NAME} {rel.version} (hai la {__version__}).", parent=self)
+        self.statusBar().clearMessage()
+        if not updates.is_newer(rel.version, __version__):
+            if manual:
+                QMessageBox.information(self, "Aggiornamenti", f"Hai già l'ultima versione ({__version__}).")
+            return
+        bundle = selfupdate.current_bundle()
+        asset = updates.asset_for(rel) if bundle else None
+        installable = bool(asset) and selfupdate.can_replace(bundle)
+        box = QMessageBox(QMessageBox.Icon.Information, "Aggiornamento disponibile",
+                          f"È disponibile {APP_NAME} {rel.version} (hai la {__version__}).", parent=self)
+        if installable:
+            box.setInformativeText(f"L'aggiornamento ({asset.size / 1e6:.0f} MB) viene scaricato e installato "
+                                   "dall'app, che poi si riavvia. Etichette, volti e impostazioni restano.")
+        elif asset:
+            box.setInformativeText(f"Non è possibile sostituire l'app nella cartella «{os.path.dirname(bundle)}» "
+                                   "senza la password di amministratore: scarica la nuova versione dalla pagina "
+                                   "e trascinala al posto di questa. Etichette, volti e impostazioni restano.")
+        else:
             box.setInformativeText("Scarica il file per il tuo computer dalla pagina della versione, poi "
                                    "sostituisci l'app. Etichette, volti e impostazioni restano.")
-            get = box.addButton("Apri la pagina di download", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Più tardi", QMessageBox.ButtonRole.RejectRole)
+        if rel.notes.strip():
+            box.setDetailedText(rel.notes.strip())
+        install = box.addButton("Aggiorna ora", QMessageBox.ButtonRole.AcceptRole) if installable else None
+        page = box.addButton("Apri la pagina della versione", QMessageBox.ButtonRole.ActionRole)
+        later = box.addButton("Più tardi", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(install or page)
+        box.setEscapeButton(later)
+        box.exec()
+        if install is not None and box.clickedButton() is install:
+            self.install_update(rel, asset, bundle)
+        elif box.clickedButton() is page:
+            QDesktopServices.openUrl(QUrl(rel.url))
+
+    def install_update(self, rel, asset, bundle: str):
+        """Scarica la nuova versione, la verifica, la prepara accanto all'app e la installa alla chiusura."""
+        from .core import selfupdate, updates
+        if self.install_task and self.install_task.running():
+            return
+        dlg = QProgressDialog("Scaricamento dell'aggiornamento…", "Annulla", 0, max(1, asset.size), self)
+        dlg.setWindowTitle("Aggiornamento")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(380)
+
+        def work(task):
+            folder = tempfile.mkdtemp(prefix="hpm-download-")
+            try:
+                dmg = updates.download(asset, folder, __version__,
+                                       progress=lambda d, t: task.report("download", d, t),
+                                       cancelled=task.is_cancelled)
+                task.report("stage", 0, 0)
+                return selfupdate.stage(dmg, bundle, rel.version)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+
+        def on_progress(phase, done, total):
+            if phase == "download":
+                dlg.setMaximum(max(1, total))
+                dlg.setValue(min(done, max(1, total)))
+                dlg.setLabelText(f"Scaricamento dell'aggiornamento… {done / 1e6:.0f} di {total / 1e6:.0f} MB")
+            else:
+                dlg.setCancelButton(None)  # la copia dell'app non si interrompe a metà
+                dlg.setRange(0, 0)
+                dlg.setLabelText("Preparazione della nuova versione…")
+
+        def on_failed(msg):
+            dlg.close()
+            box = QMessageBox(QMessageBox.Icon.Warning, "Aggiornamento",
+                              "Non è stato possibile installare l'aggiornamento.", parent=self)
+            box.setInformativeText(f"{msg}\n\nPuoi scaricare la nuova versione dalla pagina della versione.")
+            page = box.addButton("Apri la pagina della versione", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Chiudi", QMessageBox.ButtonRole.RejectRole)
             box.exec()
-            if box.clickedButton() is get:
+            if box.clickedButton() is page:
                 QDesktopServices.openUrl(QUrl(rel.url))
-        elif manual:
-            self.statusBar().clearMessage()
-            QMessageBox.information(self, "Aggiornamenti", f"Hai già l'ultima versione ({__version__}).")
+
+        def on_ready(staged):
+            dlg.close()
+            box = QMessageBox(QMessageBox.Icon.Information, "Aggiornamento pronto",
+                              f"{APP_NAME} {rel.version} è pronto.", parent=self)
+            box.setInformativeText("Riavvia ora per usarlo. Se scegli «Alla chiusura», la nuova versione "
+                                   "viene installata quando chiudi l'app e sarà attiva al prossimo avvio.")
+            now = box.addButton("Riavvia ora", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Alla chiusura", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(now)
+            box.exec()
+            restart = box.clickedButton() is now
+            try:
+                selfupdate.apply_on_exit(bundle, staged, relaunch=restart)
+            except OSError as e:
+                selfupdate.discard(bundle)
+                on_failed(str(e))
+                return
+            if restart:
+                self.close()
+            else:
+                self.statusBar().showMessage(f"La versione {rel.version} verrà installata alla chiusura")
+
+        self.install_task = Task(work)
+        self.install_task.progress.connect(on_progress)
+        self.install_task.finished.connect(on_ready)
+        self.install_task.failed.connect(on_failed)
+        self.install_task.cancelled_sig.connect(dlg.close)
+        dlg.canceled.connect(self.install_task.cancel)
+        self.install_task.start()
+        dlg.show()
 
     def _on_update_failed(self, msg: str, manual: bool):
         if manual:
@@ -286,6 +384,8 @@ class MainWindow(QMainWindow):
             work.append("un'operazione in Organizza (spostamento e rinomina delle foto)")
         if self.people.task and self.people.task.running():
             work.append("l'analisi dei volti")
+        if self.install_task and self.install_task.running():
+            work.append("lo scaricamento dell'aggiornamento")
         return work
 
     def closeEvent(self, e):
@@ -304,7 +404,8 @@ class MainWindow(QMainWindow):
                 e.ignore()   # resta aperta e l'attivita' continua
                 return
         # ferma tutto e aspetta che i thread abbiano finito, prima di chiudere i database
-        tasks = [t for t in (self.organize.task, self.people.task, self.library.task, self.update_task) if t]
+        tasks = [t for t in (self.organize.task, self.people.task, self.library.task, self.update_task,
+                                  self.install_task) if t]
         for t in tasks:
             t.blockSignals(True)   # niente riepiloghi o dialoghi da un'attivita' interrotta
             t.cancel()

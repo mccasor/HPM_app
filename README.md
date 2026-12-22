@@ -46,7 +46,7 @@ python -m pytest -q
   - L'app funziona su **macOS 12 Monterey o successivo** (`MIN_MACOS` in `hpm/__init__.py`). Le versioni delle dipendenze sono fissate in `requirements.txt` e `tools/install_deps.py` scarica i pacchetti compilati per quel macOS: la build si ferma se una libreria richiede un macOS più recente.
   - Anche Python deve essere compilato per un macOS vecchio: quello di Homebrew no (la build si ferma). Usa python.org oppure python-build-standalone (`cpython-3.12-*-apple-darwin-install_only`).
   - Per il dmg Intel su un Mac Apple Silicon: crea un venv con un Python x86_64 e lancia tutto con `arch -x86_64` (es. `arch -x86_64 .venv-x86/bin/python tools/build.py`).
-- **Versione**: viene dal tag git `vX.Y.Z` (es. `git tag v1.1.0`); senza tag resta quella di `hpm/__init__.py`. L'app controlla una volta al giorno se su GitHub c'è una release più recente (si disattiva in *Preferenze*).
+- **Versione**: viene dal tag git `vX.Y.Z` (es. `git tag v1.1.0`); senza tag resta quella di `hpm/__init__.py`. L'app controlla una volta al giorno se su GitHub c'è una release più recente (si disattiva in *Preferenze*). Su Mac la scarica, ne verifica lo SHA-256 dichiarato da GitHub, la mette al posto di quella in uso quando l'app si chiude e la riapre; su Windows apre la pagina della release. Per pubblicare una nuova versione: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - **Entrambi da GitHub**: il workflow `.github/workflows/build.yml` crea l'exe e i dmg (Apple Silicon e Intel). Parte da *Actions → Build → Run workflow*, oppure quando pubblichi un tag `v*`, e in quel caso allega i file alla release.
 
 L'app non è firmata. Al primo avvio:
