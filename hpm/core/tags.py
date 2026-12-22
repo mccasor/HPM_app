@@ -82,30 +82,37 @@ class TagStore:
         return (self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM photo_tags").fetchone()[0]) + 1
 
     # --- lettura ------------------------------------------------------------
+    # anche le letture prendono il lock: relink e move_tags girano in un thread di lavoro e
+    # cambiano i dizionari mentre l'interfaccia li legge
     def tags(self) -> list[tuple[str, int]]:
         """(nome, numero di foto) in ordine alfabetico, solo etichette usate."""
-        counts: dict[int, int] = {}
-        for ids in self._by_key.values():
-            for t in ids:
-                counts[t] = counts.get(t, 0) + 1
-        return sorted(((self._names[t], c) for t, c in counts.items()), key=lambda x: x[0].casefold())
+        with self._lock:
+            counts: dict[int, int] = {}
+            for ids in self._by_key.values():
+                for t in ids:
+                    counts[t] = counts.get(t, 0) + 1
+            return sorted(((self._names[t], c) for t, c in counts.items()), key=lambda x: x[0].casefold())
 
     def all_names(self) -> list[str]:
-        return sorted(self._names.values(), key=str.casefold)
+        with self._lock:
+            return sorted(self._names.values(), key=str.casefold)
 
     def tags_of(self, path: str) -> list[str]:
-        return [self._names[t] for t in self._by_key.get(self.key(path), ())]
+        with self._lock:
+            return [self._names[t] for t in self._by_key.get(self.key(path), ())]
 
     def has_tags(self) -> bool:
-        return bool(self._by_key)
+        with self._lock:
+            return bool(self._by_key)
 
     def paths_with(self, names: Iterable[str]) -> set[str]:
         """Chiavi delle foto che hanno TUTTE le etichette indicate."""
-        ids = [self._tag_id(n, False) for n in names]
-        if not ids or None in ids:
-            return set()
-        wanted = set(ids)
-        return {k for k, t in self._by_key.items() if wanted.issubset(t)}
+        with self._lock:
+            ids = [self._tag_id(n, False) for n in names]
+            if not ids or None in ids:
+                return set()
+            wanted = set(ids)
+            return {k for k, t in self._by_key.items() if wanted.issubset(t)}
 
     # --- scrittura ----------------------------------------------------------
     def add(self, paths: Iterable[str], name: str):

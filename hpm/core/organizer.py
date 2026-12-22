@@ -1,6 +1,7 @@
 """Analisi della cartella di origine, piano di spostamento e sua esecuzione."""
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -8,10 +9,13 @@ from datetime import datetime
 from typing import Callable
 
 from . import duplicates, naming
-from .fsutil import compare_key, free_path, inside, same_path, trash
-from .media import image_size, iter_media, media_date
+from .fsutil import compare_key, inside, same_path, trash
+from .media import image_size, is_video, iter_media, media_date
 
 Progress = Callable[[str, int, int], None]  # (fase, fatti, totale)
+
+# file accessori che accompagnano una foto: le modifiche di Foto (.aae) e i metadati XMP
+SIDECAR_EXTS = (".aae", ".xmp")
 
 
 class Cancelled(Exception):
@@ -60,6 +64,7 @@ class Assignment:
     item: MediaItem
     target: str
     tag: str = ""
+    sidecars: list[tuple[str, str]] = field(default_factory=list)  # (accessorio, sua destinazione)
 
 
 @dataclass
@@ -133,30 +138,127 @@ def default_keep(group: list[MediaItem]) -> set[str]:
     return {group[best].path}
 
 
+def _shots(items: list[MediaItem]) -> list[list[MediaItem]]:
+    """Raggruppa i file della stessa cartella con lo stesso nome base: le Live Photo (HEIC/JPG +
+    MOV) o RAW+JPEG sono un unico scatto e devono ricevere lo stesso nome. Prima la foto."""
+    by_stem: dict[tuple[str, str], list[MediaItem]] = {}
+    for it in items:
+        key = (compare_key(os.path.dirname(it.path)), os.path.splitext(it.name)[0].casefold())
+        by_stem.setdefault(key, []).append(it)
+    shots = []
+    for group in by_stem.values():
+        group.sort(key=lambda it: (is_video(it.path), it.name.casefold()))
+        # due file con la stessa estensione (es. IMG_1.JPG e IMG_1.jpg su un disco che distingue
+        # le maiuscole) non possono avere lo stesso nome: il secondo diventa uno scatto a sé
+        by_ext: list[list[MediaItem]] = []
+        for it in group:
+            ext = os.path.splitext(it.name)[1].lower()
+            dest = next((sh for sh in by_ext if all(os.path.splitext(o.name)[1].lower() != ext
+                                                     for o in sh)), None)
+            if dest is None:
+                by_ext.append([it])
+            else:
+                dest.append(it)
+        shots.extend(by_ext)
+    return shots
+
+
+def _sidecars(item: MediaItem, listing: dict[str, dict[str, str]]) -> list[tuple[str, str]]:
+    """Accessori di `item` nella sua cartella: (percorso, suffisso da mettere dopo il nuovo nome
+    base). Riconosce `IMG_1.aae`, `IMG_1.xmp` e `IMG_1.jpg.xmp`."""
+    folder = os.path.dirname(item.path)
+    if folder not in listing:
+        try:
+            listing[folder] = {n.casefold(): n for n in os.listdir(folder)}
+        except OSError:
+            listing[folder] = {}
+    names = listing[folder]
+    stem, ext = os.path.splitext(item.name)
+    found = []
+    for sext in SIDECAR_EXTS:
+        for candidate, suffix in ((stem + sext, sext), (item.name + sext, ext.lower() + sext)):
+            real = names.get(candidate.casefold())
+            if real:
+                found.append((os.path.join(folder, real), suffix))
+    return found
+
+
+def _is_free(target: str, taken: set[str], reuse: str | None) -> bool:
+    return compare_key(target) not in taken and (
+        not os.path.exists(target) or (reuse is not None and same_path(target, reuse)))
+
+
 def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     """Calcola il percorso di arrivo di ogni file evitando collisioni con file esistenti
-    e tra file dello stesso piano."""
+    e tra file dello stesso piano. I file di uno stesso scatto (stesso nome base nella stessa
+    cartella) ricevono lo stesso nome con un contatore comune, e i loro accessori li seguono."""
     naming.validate(opts.name_template, allow_slash=False)
     if opts.folder_template.strip():
         naming.validate(opts.folder_template, allow_slash=True)
     taken: set[str] = set()
+    listing: dict[str, dict[str, str]] = {}
     out = []
     counter_always = naming.uses_counter(opts.name_template)
     by_tag = naming.uses_tag(opts.folder_template, opts.name_template)
-    for item in sorted(items, key=lambda it: (it.date, it.name)):
+    for shot in sorted(_shots(items), key=lambda g: (g[0].date, g[0].name)):
+        lead = shot[0]  # data, cartella ed etichetta dello scatto sono quelle della foto
         tag = ""
         if by_tag:
             # una sola cartella (la prima etichetta inserita): l'app la mostra sotto tutte le sue etichette
-            tags = list(opts.tag_lookup(item.path)) if opts.tag_lookup else []
+            tags = list(opts.tag_lookup(lead.path)) if opts.tag_lookup else []
             tag = tags[0] if tags else (opts.untagged_folder or "Senza etichetta")
-        rel = naming.folder_for(opts.folder_template, item.date, item.name, tag)
+        rel = naming.folder_for(opts.folder_template, lead.date, lead.name, tag)
         folder = os.path.join(opts.destination, *rel.split("/")) if rel else opts.destination
-        target = free_path(
-            folder, lambda n: naming.file_name(opts.name_template, item.date, item.name, n, tag),
-            start=1 if counter_always else None, taken=taken, reuse=item.path)
-        taken.add(compare_key(target))
-        out.append(Assignment(item, target, tag))
+        extras = {}
+        seen = set()
+        for it in shot:
+            extras[it.path] = [sc for sc in _sidecars(it, listing) if compare_key(sc[0]) not in seen]
+            seen.update(compare_key(sc[0]) for sc in extras[it.path])
+        n = 1 if counter_always else None
+        while True:
+            base = os.path.splitext(naming.file_name(opts.name_template, lead.date, lead.name, n, tag))[0]
+            targets = [(it, os.path.join(folder, base + os.path.splitext(it.name)[1].lower()))
+                       for it in shot]
+            side = {it.path: [(src, os.path.join(folder, base + suffix)) for src, suffix in extras[it.path]]
+                    for it in shot}
+            ok = all(_is_free(t, taken, it.path) for it, t in targets) and all(
+                _is_free(t, taken, src) for pairs in side.values() for src, t in pairs)
+            if ok and len({compare_key(t) for _, t in targets}) == len(targets):
+                break
+            n = 1 if n is None else n + 1
+        for it, target in targets:
+            taken.add(compare_key(target))
+            taken.update(compare_key(t) for _, t in side[it.path])
+            out.append(Assignment(it, target, tag, side[it.path]))
     return out
+
+
+def _transfer(src: str, dst: str, copy: bool):
+    """Copia o sposta senza mai lasciare un file a metà in `dst`: si scrive in un file temporaneo
+    nella stessa cartella e lo si rinomina solo a copia finita. Non sovrascrive mai."""
+    if os.path.exists(dst):  # comparso nel frattempo
+        raise FileExistsError(dst)
+    if not copy:
+        try:
+            os.rename(src, dst)  # stesso volume: istantaneo, niente copia
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+    part = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.hpm-part")
+    try:
+        shutil.copy2(src, part)
+        if os.path.exists(dst):
+            raise FileExistsError(dst)
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+    if not copy:
+        os.remove(src)
 
 
 def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
@@ -170,20 +272,28 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
         try:
             if not same_path(a.item.path, a.target):
                 os.makedirs(os.path.dirname(a.target), exist_ok=True)
-                if os.path.exists(a.target):  # comparso nel frattempo: non sovrascrivere mai
-                    raise FileExistsError(a.target)
-                if opts.copy:
-                    shutil.copy2(a.item.path, a.target)
-                else:
-                    shutil.move(a.item.path, a.target)
+                _transfer(a.item.path, a.target, opts.copy)
             res.done.append(a)
         except Exception as e:  # noqa: BLE001 - mostriamo l'errore all'utente
             res.errors.append((a.item.path, str(e)))
+        else:
+            for src, dst in a.sidecars:  # gli accessori seguono il file (un loro errore non lo annulla)
+                if same_path(src, dst):
+                    continue
+                try:
+                    _transfer(src, dst, opts.copy)
+                except Exception as e:  # noqa: BLE001
+                    res.errors.append((src, str(e)))
         done += 1
         if progress:
             progress("Copia dei file" if opts.copy else "Spostamento dei file", done, total)
-    if opts.trash_rejected and not (cancelled and cancelled()):
+    if not opts.trash_rejected:
+        res.rejected = list(rejected)  # restano dove sono
+    else:
+        # in res.rejected solo quelli finiti davvero nel Cestino (nessuno se si annulla prima)
         for p in rejected:
+            if cancelled and cancelled():
+                break
             try:
                 trash(p)
                 res.rejected.append(p)
@@ -192,6 +302,4 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
             done += 1
             if progress:
                 progress("Spostamento nel Cestino", done, total)
-    else:
-        res.rejected = list(rejected)
     return res
