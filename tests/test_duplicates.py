@@ -18,14 +18,12 @@ def test_exact_and_similar_grouping(make_photo, tmp_path):
     assert [sorted(g) for g in exact] == [[0, 1]]
 
 
-def test_bktree_matches_bruteforce():
+def test_similar_pairs_matches_bruteforce():
     import random
     rnd = random.Random(1)
-    hashes = [rnd.getrandbits(64) for _ in range(300)]
+    hashes = [rnd.getrandbits(64) for _ in range(700)]
     hashes += [h ^ (1 << rnd.randrange(64)) for h in hashes[:50]]
-    tree = duplicates._BKTree()
-    for i, h in enumerate(hashes):
-        tree.add(h, i)
-    for q in hashes[:40]:
-        expect = {i for i, h in enumerate(hashes) if duplicates.hamming(q, h) <= 5}
-        assert set(tree.query(q, 5)) == expect
+    near = duplicates.similar_pairs(hashes, 5, block=64)
+    for i in range(0, len(hashes), 7):
+        expect = {j for j, h in enumerate(hashes) if j != i and duplicates.hamming(hashes[i], h) <= 5}
+        assert set(near[i]) == expect

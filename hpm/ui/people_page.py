@@ -5,12 +5,13 @@ import os
 
 from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                                QMessageBox, QProgressBar, QPushButton, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..core import faces as fc
+from ..core.fsutil import real_path
 from ..core.tags import clean_name
 from .tags_ui import Tags
 from .tasks import Task
@@ -21,12 +22,17 @@ class FaceService(QObject):
     """Volti + etichette: ogni modifica alle persone aggiorna le etichette delle foto."""
 
     changed = Signal()
+    busy_changed = Signal(bool)  # un'analisi dei volti (da Persone o da Organizza) è iniziata/finita
 
     def __init__(self, data_dir: str, tags: Tags, settings: QSettings, parent=None):
         super().__init__(parent)
         self.tags = tags
         self.settings = settings
         self.store = fc.FaceStore(os.path.join(data_dir, "faces.sqlite"), os.path.join(data_dir, "faces"))
+        self.analysis: Task | None = None  # una sola analisi alla volta, chiunque l'abbia avviata
+
+    def is_busy(self) -> bool:
+        return self.analysis is not None
 
     @property
     def threshold(self) -> float:
@@ -98,11 +104,18 @@ class FaceService(QObject):
         self.changed.emit()
 
     def clear_all(self):
+        # un'analisi in corso riempirebbe di nuovo il database: prima la si ferma e la si aspetta
+        if self.analysis:
+            self.analysis.cancel()
+            self.analysis.wait(60)
         for label in self.store.clear_all():
             self.tags.delete(label)
         self.changed.emit()
 
-    def analyze_task(self, paths) -> Task:
+    def analyze_task(self, paths) -> Task | None:
+        """Il task che analizza `paths` (da avviare con start()), o None se un'altra analisi è in corso."""
+        if self.analysis is not None:
+            return None
         paths = list(paths)
         threshold = self.threshold
 
@@ -111,7 +124,18 @@ class FaceService(QObject):
             return fc.analyze_paths(engine, self.store, paths, threshold,
                                     progress=lambda d, t: task.report("Riconoscimento dei volti", d, t),
                                     cancelled=task.is_cancelled)
-        return Task(work)
+        task = Task(work)
+        self.analysis = task
+        # collegati per primi: quando gli altri ricevono il risultato l'analisi risulta già finita
+        for sig in (task.finished, task.failed, task.cancelled_sig):
+            sig.connect(lambda *_, t=task: self._analysis_over(t))
+        self.busy_changed.emit(True)
+        return task
+
+    def _analysis_over(self, task: Task):
+        if self.analysis is task:
+            self.analysis = None
+            self.busy_changed.emit(False)
 
     def close(self):
         self.store.close()
@@ -153,7 +177,8 @@ def open_photo_of_face(store: fc.FaceStore, face_ids: list[int], current: int, p
         seen.add(f.key)
         if fid == current:
             idx = len(entries)
-        entries.append(Entry(f.key, media_date(f.key), os.path.getmtime(f.key)))
+        path = real_path(f.key)  # la chiave non ha le maiuscole e gli accenti veri del nome
+        entries.append(Entry(path, media_date(path), os.path.getmtime(path)))
     if entries:
         run_modal(Viewer(entries, idx, provider, parent, tags=tags))
 
@@ -470,6 +495,7 @@ class PeoplePage(QWidget):
         clear.setObjectName("danger")
         clear.setToolTip("Elimina volti, impronte e persone salvati da HPM (le foto non vengono toccate)")
         clear.clicked.connect(self.clear_all)
+        self.clear_btn = clear
 
         bar = QHBoxLayout()
         bar.addWidget(self.analyze_btn)
@@ -523,6 +549,7 @@ class PeoplePage(QWidget):
         lay.addWidget(privacy)
         self.analyze_btn.setEnabled(service.available())
         service.changed.connect(self.refresh)
+        service.busy_changed.connect(self._on_busy)
         self._groups: list[list[int]] = []
         self.refresh()
 
@@ -571,7 +598,7 @@ class PeoplePage(QWidget):
         self.empty_body.setText(body)
         self.empty_body.setFixedHeight(self.empty_body.heightForWidth(self.empty_body.width()))
         self.empty_btn.setVisible(scanned == 0 and self.service.available())
-        self.empty_btn.setEnabled(self.task is None)
+        self.empty_btn.setEnabled(not self.service.is_busy())
         self.stack.setCurrentIndex(2)
 
     def _on_threshold(self):
@@ -606,10 +633,21 @@ class PeoplePage(QWidget):
         g = self._groups[item.data(Qt.ItemDataRole.UserRole)]
         run_modal(NameFacesDialog(self.service, g, self.library.provider, self.window()))
 
+    def _on_busy(self, busy: bool):
+        """Un'analisi alla volta: anche quella avviata da Organizza blocca «Analizza»."""
+        self.analyze_btn.setEnabled(not busy and self.service.available())
+        self.empty_btn.setEnabled(not busy)
+        if busy and self.task is None:
+            self.status.emit("Riconoscimento dei volti in corso in Organizza…")
+
     def run_analysis(self, paths, on_done=None):
         if self.task:
             return
         task = self.service.analyze_task(paths)
+        if task is None:
+            QMessageBox.information(self, "Persone", "È già in corso un'analisi dei volti (in Organizza). "
+                                    "Aspetta che finisca, poi riprova.")
+            return
         self.analyze_btn.setEnabled(False)
         self.cancel_btn.show()
         self.progress.show()
@@ -622,8 +660,6 @@ class PeoplePage(QWidget):
 
         def finish(matched):
             self.task = None
-            self.analyze_btn.setEnabled(True)
-            self.empty_btn.setEnabled(True)
             self.cancel_btn.hide()
             self.progress.hide()
             self.service.apply_matches(matched or [])
@@ -646,10 +682,15 @@ class PeoplePage(QWidget):
         self.run_analysis([e.path for e in self.library.public])
 
     def clear_all(self):
+        running = "\n\nL'analisi dei volti in corso verrà interrotta." if self.service.is_busy() else ""
         if QMessageBox.question(
                 self, "Cancellare i dati dei volti?",
                 "Verranno cancellati tutti i volti trovati, le loro impronte, le persone e le etichette "
-                "delle persone sulle foto.\nLe foto non vengono toccate. L'operazione non si può annullare.") \
-                == QMessageBox.StandardButton.Yes:
-            self.service.clear_all()
+                "delle persone sulle foto.\nLe foto non vengono toccate. L'operazione non si può annullare."
+                + running) == QMessageBox.StandardButton.Yes:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self.service.clear_all()
+            finally:
+                QApplication.restoreOverrideCursor()
             self.status.emit("Dati dei volti cancellati")

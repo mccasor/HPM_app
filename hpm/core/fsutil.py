@@ -13,17 +13,84 @@ _CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
 
 def path_key(path: str) -> str:
-    """Chiave con cui un percorso viene confrontato e salvato nei database dell'app."""
-    return os.path.normcase(os.path.abspath(path))
-
-
-def compare_key(path: str) -> str:
-    """Chiave per decidere se due percorsi sono lo stesso file, come fa il file system:
-    su macOS e Windows ignora maiuscole/minuscole e forma Unicode. Non va salvata nei database."""
-    key = path_key(path)
+    """Chiave con cui un percorso viene confrontato e salvato nei database dell'app (etichette,
+    volti). Su macOS e Windows ignora maiuscole/minuscole e forma Unicode (NFC/NFD) come fa il file
+    system, così un file si ritrova anche se il percorso arriva scritto in un altro modo.
+    Non è un percorso da mostrare: per quello c'è real_path."""
+    key = os.path.normcase(os.path.abspath(path))
     if _CASE_INSENSITIVE:
         key = unicodedata.normalize("NFC", key).casefold()
     return key
+
+
+compare_key = path_key  # per decidere se due percorsi sono lo stesso file
+
+
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _disk_path(path: str) -> str | None:
+    """Percorso del file secondo il sistema (link simbolici risolti), None se non esiste."""
+    if sys.platform == "darwin":
+        import fcntl
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return None
+        try:
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            return os.fsdecode(raw.split(b"\0", 1)[0]) or None
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+    if sys.platform == "win32" and os.path.exists(path):
+        return os.path.realpath(path)
+    return None
+
+
+def real_path(path: str) -> str:
+    """Il percorso con le maiuscole e gli accenti scritti sul disco, utile per mostrare o aprire
+    un file di cui si ha solo la chiave. Si correggono solo i nomi, non le cartelle raggiunte da
+    link simbolici (la chiave del risultato resta quella di `path`). Se il file non esiste
+    restituisce `path`."""
+    if not _CASE_INSENSITIVE:
+        return path
+    disk = _disk_path(path)
+    if not disk:
+        return path
+    mine, theirs = os.path.abspath(path).split(os.sep), disk.split(os.sep)
+    i = 1
+    while i <= min(len(mine), len(theirs)) and _fold(mine[-i]) == _fold(theirs[-i]):
+        mine[-i] = theirs[-i]
+        i += 1
+    return os.sep.join(mine)
+
+
+KEYS_VERSION = 1  # PRAGMA user_version dei database con chiavi di path_key normalizzate
+
+
+def needs_key_migration(db) -> bool:
+    return db.execute("PRAGMA user_version").fetchone()[0] < KEYS_VERSION
+
+
+def backup_db(db, db_path: str):
+    """Copia del database prima di una migrazione (`<nome>.prima-delle-chiavi-v1`), una volta sola."""
+    backup = f"{db_path}.prima-delle-chiavi-v{KEYS_VERSION}"
+    if os.path.exists(backup) or db_path == ":memory:":
+        return
+    import sqlite3
+    dst = sqlite3.connect(backup)
+    try:
+        db.backup(dst)
+    finally:
+        dst.close()
+
+
+def mark_keys_migrated(db):
+    db.execute(f"PRAGMA user_version = {KEYS_VERSION}")
+    db.commit()
 
 
 def same_path(a: str, b: str) -> bool:

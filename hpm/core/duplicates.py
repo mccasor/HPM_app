@@ -5,6 +5,7 @@ import hashlib
 import os
 from typing import Callable, Iterable, Sequence
 
+import numpy as np
 from PIL import Image
 
 from .media import is_image, load_oriented
@@ -61,41 +62,6 @@ def hamming(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
-class _BKTree:
-    """Albero BK per trovare velocemente gli hash entro una certa distanza."""
-
-    def __init__(self):
-        self.root = None  # (hash, [indici], {distanza: nodo})
-
-    def add(self, h: int, idx: int):
-        if self.root is None:
-            self.root = (h, [idx], {})
-            return
-        node = self.root
-        while True:
-            d = hamming(h, node[0])
-            if d == 0:
-                node[1].append(idx)
-                return
-            child = node[2].get(d)
-            if child is None:
-                node[2][d] = (h, [idx], {})
-                return
-            node = child
-
-    def query(self, h: int, radius: int) -> list[int]:
-        out, stack = [], [self.root] if self.root else []
-        while stack:
-            node = stack.pop()
-            d = hamming(h, node[0])
-            if d <= radius:
-                out.extend(node[1])
-            for dist, child in node[2].items():
-                if d - radius <= dist <= d + radius:
-                    stack.append(child)
-        return out
-
-
 class UnionFind:
     """Insiemi disgiunti: unisce gli elementi simili in gruppi."""
 
@@ -121,52 +87,119 @@ class UnionFind:
         return list(out.values())
 
 
+def similar_pairs(hashes: Sequence[int], threshold: int, block: int = 256,
+                  cancelled: Callable[[], bool] | None = None) -> list[list[int]]:
+    """Per ogni hash, gli indici degli altri entro `threshold` bit (confronto a blocchi con numpy:
+    20.000 foto in pochi secondi anche a soglia alta)."""
+    n = len(hashes)
+    near: list[list[int]] = [[] for _ in range(n)]
+    if n < 2 or threshold < 0:
+        return near
+    arr = np.array(hashes, dtype=np.uint64)
+    for start in range(0, n - 1, block):
+        if cancelled and cancelled():
+            break
+        rows = arr[start:start + block, None]
+        rest = arr[start + 1:]  # basta confrontare con i successivi
+        dist = np.bitwise_count(rows ^ rest[None, :])
+        for r, c in zip(*np.nonzero(dist <= threshold)):
+            i, j = start + int(r), start + 1 + int(c)
+            if j > i:
+                near[i].append(j)
+                near[j].append(i)
+    return near
+
+
+def cluster(near: list[list[int]]) -> list[list[int]]:
+    """Gruppi intorno a un centro: si parte dalla foto con più vicine e le si danno tutte quelle
+    ancora libere entro la soglia, poi la successiva. A differenza dell'union-find, una catena di
+    foto che cambiano poco alla volta non unisce gli estremi, che possono essere molto diversi."""
+    order = sorted(range(len(near)), key=lambda i: (-len(near[i]), i))
+    taken = [False] * len(near)
+    groups = []
+    for c in order:
+        if taken[c] or not near[c]:
+            continue
+        members = [c] + [j for j in near[c] if not taken[j]]
+        if len(members) < 2:
+            continue
+        for m in members:
+            taken[m] = True
+        groups.append(sorted(members))
+    return groups
+
+
 def group_similar(
     paths: Sequence[str],
     threshold: int,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
-    hashes: dict[str, tuple[str, int | None]] | None = None,
+    hashes: dict[str, tuple[str | None, int | None]] | None = None,
 ) -> list[list[int]]:
     """Restituisce gruppi (liste di indici in `paths`, almeno 2) di file identici o simili.
 
-    Due file sono nello stesso gruppo se hanno lo stesso contenuto o se il loro dHash
-    differisce al più di `threshold` bit. `hashes` può contenere valori già calcolati
-    (percorso -> (content_hash, dhash)) e viene riempito con quelli nuovi.
+    Sono nello stesso gruppo i file con lo stesso contenuto e quelli il cui dHash differisce al più
+    di `threshold` bit dal centro del gruppo. Il contenuto si legge solo per i file che hanno la
+    stessa dimensione di un altro. `hashes` può contenere valori già calcolati
+    (percorso -> (content_hash o None, dhash)) e viene riempito con quelli nuovi.
     """
     n = len(paths)
-    uf = UnionFind(n)
-    by_content: dict[tuple[int, str], int] = {}
-    tree = _BKTree()
     hashes = hashes if hashes is not None else {}
-
+    sizes: list[int | None] = []
+    dh: list[int | None] = []
     for i, p in enumerate(paths):
         if cancelled and cancelled():
             return []
+        try:
+            sizes.append(os.path.getsize(p))
+        except OSError:
+            sizes.append(None)  # sparito nel frattempo: lo si ignora
         if p in hashes:
-            ch, dh = hashes[p]
+            d = hashes[p][1]
         else:
-            try:
-                ch = content_hash(p)
-            except OSError:
-                ch = None
-            dh = dhash(p)
-            hashes[p] = (ch, dh)
-        if ch is not None:
-            key = (os.path.getsize(p), ch)
-            if key in by_content:
-                uf.union(by_content[key], i)
-            else:
-                by_content[key] = i
-        if dh is not None and threshold >= 0:
-            radius = threshold
-            for j in tree.query(dh, radius):
-                uf.union(i, j)
-            tree.add(dh, i)
+            d = dhash(p) if threshold >= 0 else None
+            hashes[p] = (None, d)
+        dh.append(d)
         if progress:
             progress(i + 1, n)
 
-    return [g for g in uf.groups() if len(g) > 1]
+    # 1. file identici: stesso contenuto, cercato solo tra quelli con la stessa dimensione
+    by_size: dict[int, list[int]] = {}
+    for i, size in enumerate(sizes):
+        if size is not None:
+            by_size.setdefault(size, []).append(i)
+    uf = UnionFind(n)
+    for same in by_size.values():
+        if len(same) < 2:
+            continue
+        by_content: dict[str, int] = {}
+        for i in same:
+            if cancelled and cancelled():
+                return []
+            ch, d = hashes.get(paths[i], (None, None))
+            if ch is None:
+                try:
+                    ch = content_hash(paths[i])
+                except OSError:
+                    continue
+                hashes[paths[i]] = (ch, d)
+            if ch in by_content:
+                uf.union(by_content[ch], i)
+            else:
+                by_content[ch] = i
+    exact = uf.groups()
+
+    # 2. foto simili: un rappresentante per ogni gruppo di identici
+    reps = [k for k, g in enumerate(exact) if any(dh[i] is not None for i in g)]
+    rep_hash = [next(dh[i] for i in exact[k] if dh[i] is not None) for k in reps]
+    similar = cluster(similar_pairs(rep_hash, threshold, cancelled=cancelled))
+    if cancelled and cancelled():
+        return []
+    out = [sorted(i for r in grp for i in exact[reps[r]]) for grp in similar]
+    in_similar = {reps[r] for grp in similar for r in grp}
+    out += [sorted(g) for k, g in enumerate(exact) if len(g) > 1 and k not in in_similar]
+    out.sort(key=lambda g: g[0])
+    return out
 
 
 def best_index(infos: Iterable[tuple[int, int, int]]) -> int:

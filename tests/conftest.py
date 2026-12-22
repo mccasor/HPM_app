@@ -29,3 +29,12 @@ def make_photo(tmp_path):
         img.save(path, "JPEG", quality=95, **kwargs)
         return str(path)
     return make
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Una sola QApplication per tutti i test che usano Qt (i widget non funzionano con una
+    QGuiApplication creata prima)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])

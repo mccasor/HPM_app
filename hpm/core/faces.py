@@ -13,7 +13,7 @@ from typing import Iterable
 import numpy as np
 
 from .duplicates import UnionFind
-from .fsutil import path_key
+from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
 from .tags import clean_name
 
 EMB_DIM = 128
@@ -130,6 +130,20 @@ class FaceStore:
             CREATE TABLE IF NOT EXISTS scanned (key TEXT PRIMARY KEY, mtime REAL, size INTEGER);
         """)
         self._db.commit()
+        self._migrate_keys(db_path)
+
+    def _migrate_keys(self, db_path: str):
+        """Chiavi salvate dalle versioni precedenti (senza NFC/maiuscole): vengono riscritte."""
+        if not needs_key_migration(self._db):
+            return
+        keys = {k for (k,) in self._db.execute("SELECT key FROM faces UNION SELECT key FROM scanned")}
+        changes = [(k, self.key(k)) for k in keys if self.key(k) != k]
+        if changes:
+            backup_db(self._db, db_path)
+            for old, new in changes:
+                self._db.execute("UPDATE faces SET key = ? WHERE key = ?", (new, old))
+                self._db.execute("UPDATE OR REPLACE scanned SET key = ? WHERE key = ?", (new, old))
+        mark_keys_migrated(self._db)
 
     @staticmethod
     def key(path: str) -> str:

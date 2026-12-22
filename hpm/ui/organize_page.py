@@ -415,11 +415,24 @@ class OrganizePage(QWidget):
                 return
         rejected_set = set(rejected)
         to_import = [it for it in an.items if it.path not in rejected_set]
-        if self.find_faces.isChecked() and self.faces:
+        face_task = self.faces.analyze_task([it.path for it in to_import]) \
+            if self.find_faces.isChecked() and self.faces else None
+        if self.find_faces.isChecked() and self.faces and face_task is None:
+            box = QMessageBox(QMessageBox.Icon.Warning, "Home Photo Manager",
+                              "È in corso un'analisi dei volti in Persone.", parent=self.window())
+            box.setInformativeText("Puoi continuare senza riconoscere i volti in questa operazione, "
+                                   "oppure annullare e riprovare quando l'analisi è finita.")
+            go = box.addButton("Continua senza volti", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is not go:
+                self.phase.setText("Operazione annullata.")
+                return
+        if face_task is not None:
             # prima i volti: le persone riconosciute diventano etichette usabili da {etichetta}
             self._busy(True)
             self.phase.setText("Riconoscimento dei volti…")
-            self.task = self.faces.analyze_task([it.path for it in to_import])
+            self.task = face_task
             self.task.always_finish = True
             self.task.progress.connect(self._on_progress)
             self.task.finished.connect(lambda matched, t=self.task: self._faces_done(t, matched, opts, to_import,

@@ -15,7 +15,7 @@ from ..core.media import MONTH_NAMES
 from ..core.rotate import RotateError, can_rotate
 from ..core.rotate import rotate as rotate_file
 from .icons import heart_icon, rotate_icon
-from .widgets import run_modal
+from .widgets import ElidedLabel, run_modal
 
 ROT_LEFT_KEY = "⌘R" if sys.platform == "darwin" else "Ctrl+R"
 ROT_RIGHT_KEY = "⌥⌘R" if sys.platform == "darwin" else "Ctrl+Alt+R"
@@ -245,7 +245,9 @@ class Viewer(QDialog):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
 
-        self.title = QLabel()
+        # nome, data ed etichette possono essere lunghissimi: si accorciano con «…» (testo intero
+        # nel tooltip) invece di allargare il visualizzatore oltre lo schermo
+        self.title = ElidedLabel(mode=Qt.TextElideMode.ElideRight)
         self.title.setObjectName("viewerTitle")
         self.counter = QLabel()
         self.counter.setObjectName("viewerCounter")

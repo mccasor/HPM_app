@@ -107,11 +107,9 @@ def test_uniform_copies_still_found_as_identical(tmp_path):
     ]
 
 
-def test_thumbnail_cache_is_capped_in_bytes(tmp_path, monkeypatch):
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtGui import QGuiApplication, QPixmap
+def test_thumbnail_cache_is_capped_in_bytes(qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QPixmap
 
-    app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
     from hpm.ui import thumbnails
 
     monkeypatch.setattr(thumbnails, "_MEM_BYTES", 5 * 1024 * 1024)

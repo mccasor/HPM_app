@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from typing import Iterable
 
-from .fsutil import path_key
+from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
 
 _SAMPLE = 64 * 1024
 FAVORITE = "Preferiti"  # etichetta speciale: il cuore sulle foto
@@ -54,7 +54,25 @@ class TagStore:
             CREATE INDEX IF NOT EXISTS photos_fp ON photos(fp);
         """)
         self._db.commit()
+        self._migrate_keys(db_path)
         self._load()
+
+    def _migrate_keys(self, db_path: str):
+        """Chiavi salvate dalle versioni precedenti (senza NFC/maiuscole): vengono riscritte, e
+        due chiavi dello stesso file vengono unite."""
+        if not needs_key_migration(self._db):
+            return
+        changes = [(k, self.key(k)) for (k,) in self._db.execute("SELECT key FROM photos")]
+        changes = [(old, new) for old, new in changes if old != new]
+        if changes:
+            backup_db(self._db, db_path)
+            for old, new in changes:
+                if self._db.execute("SELECT 1 FROM photos WHERE key = ?", (new,)).fetchone():
+                    self._db.execute("UPDATE OR IGNORE photo_tags SET key = ? WHERE key = ?", (new, old))
+                    self._db.execute("DELETE FROM photos WHERE key = ?", (old,))
+                else:
+                    self._db.execute("UPDATE photos SET key = ? WHERE key = ?", (new, old))
+        mark_keys_migrated(self._db)
 
     # --- cache --------------------------------------------------------------
     def _load(self):
