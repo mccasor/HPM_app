@@ -12,7 +12,6 @@ from typing import Iterable
 
 import numpy as np
 
-from .duplicates import UnionFind
 from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
 from .tags import clean_name
 
@@ -107,6 +106,45 @@ class Person:
     faces: int
     photos: int
     cover: int | None  # id del volto di copertina
+
+
+def similarity_groups(embs: np.ndarray, threshold: float, ids=None, block: int = 1024) -> list[list[int]]:
+    """Gruppi di indici di `embs` collegati da somiglianza (prodotto scalare) >= `threshold`,
+    anche indirettamente. Ogni gruppo è in ordine crescente; i gruppi vanno dal più grande, a
+    parità per primo elemento (per id, se `ids` è dato). Stesso risultato di un UnionFind sulle
+    coppie, ma tutto con numpy: le coppie si confrontano a blocchi (memoria limitata) e le unioni
+    si fanno per ogni blocco con «aggancio al minimo» + compressione dei puntatori."""
+    n = len(embs)
+    if n == 0:
+        return []
+    root = np.arange(n, dtype=np.int64)  # ogni elemento punta a un rappresentante (sempre più piccolo)
+    for start in range(0, n, block):
+        sims = embs[start:start + block] @ embs[start:].T
+        rows, cols = np.nonzero(sims >= threshold)
+        a = rows.astype(np.int64) + start
+        b = cols.astype(np.int64) + start
+        keep = b > a  # solo il triangolo superiore: la diagonale e i simmetrici non aggiungono nulla
+        a, b = a[keep], b[keep]
+        while a.size:
+            ra, rb = root[a], root[b]
+            diff = ra != rb
+            if not diff.any():
+                break
+            a, b, ra, rb = a[diff], b[diff], ra[diff], rb[diff]
+            lo = np.minimum(ra, rb)
+            np.minimum.at(root, ra, lo)  # il rappresentante più grande si aggancia al più piccolo
+            np.minimum.at(root, rb, lo)
+            while True:  # compressione: ognuno punta direttamente al proprio rappresentante
+                nxt = root[root]
+                if np.array_equal(nxt, root):
+                    break
+                root = nxt
+    # il rappresentante è il primo (più piccolo) indice del gruppo
+    order = np.argsort(root, kind="stable")
+    cuts = np.flatnonzero(np.diff(root[order])) + 1
+    groups = [g.tolist() for g in np.split(order, cuts)]
+    first = (lambda g: ids[g[0]]) if ids is not None else (lambda g: g[0])
+    return sorted(groups, key=lambda g: (-len(g), first(g)))
 
 
 class FaceStore:
@@ -218,19 +256,21 @@ class FaceStore:
             self._db.commit()
         return out
 
+    def unknown_signature(self) -> tuple[int, int, int, int]:
+        """Impronta economica dell'insieme dei volti da identificare (numero, id massimo, due somme
+        degli id): cambia quando un volto entra o esce da «Da identificare», così la pagina Persone
+        ricalcola i gruppi solo quando serve."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(id), 0), "
+                "COALESCE(SUM((id * 2654435761) % 4294967291), 0) "
+                "FROM faces WHERE person IS NULL AND ignored = 0").fetchone()
+        return tuple(row)
+
     def unknown_groups(self, threshold: float) -> list[list[int]]:
         """Volti senza nome (e non ignorati) raggruppati per somiglianza, dal gruppo più grande."""
         ids, _, embs = self._embeddings("person IS NULL AND ignored = 0")
-        n = len(ids)
-        uf = UnionFind(n)
-        block = 1024
-        for start in range(0, n, block):
-            sims = embs[start:start + block] @ embs.T
-            rows, cols = np.nonzero(sims >= threshold)
-            for r, c in zip(rows, cols):
-                uf.union(start + int(r), int(c))
-        groups = [[ids[i] for i in g] for g in uf.groups()]
-        return sorted(groups, key=lambda g: (-len(g), g[0]))
+        return [[ids[i] for i in g] for g in similarity_groups(embs, threshold, ids)]
 
     # --- persone --------------------------------------------------------------
     def _person(self, row) -> Person:
@@ -293,6 +333,8 @@ class FaceStore:
         new_name = clean_name(new_name)
         with self._lock:
             old = self.person(pid)
+            if old is None:  # già eliminata (es. da un'altra finestra): niente da fare
+                return "", ""
             label = old.label if old.label.casefold() == new_name.casefold() else \
                 self.next_label(new_name, reserved)
             self._db.execute("UPDATE persons SET name = ?, label = ? WHERE id = ?", (new_name, label, pid))
@@ -308,7 +350,10 @@ class FaceStore:
     def delete_person(self, pid: int) -> str:
         """Elimina la persona: i suoi volti tornano da identificare. Restituisce l'etichetta."""
         with self._lock:
-            label = self.person(pid).label
+            p = self.person(pid)
+            if p is None:
+                return ""
+            label = p.label
             self._db.execute("DELETE FROM persons WHERE id = ?", (pid,))
             self._db.commit()
             return label
@@ -380,6 +425,11 @@ class FaceStore:
                 a, b = self.key(src), self.key(dst)
                 if a == b:
                     continue
+                # al nuovo percorso c'era un altro file (sostituito): i suoi volti non valgono più
+                if self._db.execute("SELECT 1 FROM faces WHERE key = ? LIMIT 1", (a,)).fetchone():
+                    for (fid,) in self._db.execute("SELECT id FROM faces WHERE key = ?", (b,)).fetchall():
+                        self._remove_crop(fid)
+                    self._db.execute("DELETE FROM faces WHERE key = ?", (b,))
                 self._db.execute("UPDATE faces SET key = ? WHERE key = ?", (b, a))
                 self._db.execute("UPDATE OR REPLACE scanned SET key = ? WHERE key = ?", (b, a))
             self._db.commit()

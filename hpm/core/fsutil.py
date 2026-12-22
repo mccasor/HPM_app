@@ -3,7 +3,9 @@ etichette e volti: confronto dei percorsi, scelta di un nome libero e spostament
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import sys
 import unicodedata
 from typing import Callable, Iterable
@@ -129,6 +131,34 @@ def free_name(folder: str, name: str) -> str:
     """`folder/name`, oppure `nome_1.ext`, `nome_2.ext`… se esiste già: non si sovrascrive mai nulla."""
     stem, ext = os.path.splitext(name)
     return free_path(folder, lambda n: name if n is None else f"{stem}_{n}{ext}")
+
+
+def transfer(src: str, dst: str, copy: bool):
+    """Copia o sposta senza mai lasciare un file a metà in `dst`: si scrive in un file temporaneo
+    nella stessa cartella e lo si rinomina solo a copia finita. Non sovrascrive mai."""
+    if os.path.exists(dst):  # comparso nel frattempo
+        raise FileExistsError(dst)
+    if not copy:
+        try:
+            os.rename(src, dst)  # stesso volume: istantaneo, niente copia
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+    part = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.hpm-part")
+    try:
+        shutil.copy2(src, part)
+        if os.path.exists(dst):
+            raise FileExistsError(dst)
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+    if not copy:
+        os.remove(src)
 
 
 def _send2trash(path: str):

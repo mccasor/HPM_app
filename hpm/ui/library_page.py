@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QF
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.fsutil import inside, move_to_trash
+from ..core import thumbs
 from ..core.library import DateCache, Entry, group_by_month, scan_library
 from ..core.media import MONTH_NAMES
 from ..core.tags import FAVORITE, clean_name
@@ -460,6 +461,12 @@ class LibraryPage(QWidget):
             QApplication.restoreOverrideCursor()
         if done:
             self.tags.move_tags(done)
+            # le foto private non lasciano tracce nelle cache: miniature e date dei vecchi percorsi
+            mtimes = {e.path: e.mtime for e in self.entries}
+            for src, _dst in done:
+                if src in mtimes:
+                    self.provider.discard(src, mtimes[src])
+            self.dates.forget([src for src, _dst in done])
             self.moved.emit(done)
             new_path = dict(done)
             old = {e.path: e for e in self.entries}
@@ -485,19 +492,44 @@ class LibraryPage(QWidget):
 
     def _remove_entries(self, paths: list[str]):
         gone = set(paths)
+        # come Finder e Foto: dopo l'eliminazione diventa corrente la foto che veniva dopo
+        rows = {}
+        for g in self._grids():
+            cur = g.currentIndex().row()
+            above = sum(1 for it in g.model_.items[:max(0, cur)] if isinstance(it, Entry) and it.path in gone)
+            rows[g] = cur - above if cur >= 0 else -1
         self.entries = [e for e in self.entries if e.path not in gone]
         self.public = [e for e in self.public if e.path not in gone]
         self.index = FolderIndex(self.root, self.entries)
         for g in (self.all_grid, self.date_grid, self.tag_grid):
             g.model_.remove_paths(gone)
+            if rows[g] >= 0:
+                self._select_row(g, rows[g])
         # cartelle: conteggi e copertine cambiano, ma la vista resta dov'era
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value()
         self.folder_grid.model_.set_items(self.index.items_in(self.folder))
         bar.setValue(pos)
+        if rows[self.folder_grid] >= 0:
+            self._select_row(self.folder_grid, rows[self.folder_grid])
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._update_trash()
+
+    @staticmethod
+    def _select_row(grid: MediaGrid, row: int):
+        """Rende corrente la riga `row` (o l'ultima, se la lista è più corta), saltando le
+        intestazioni e le cartelle."""
+        items = grid.model_.items
+        if not items:
+            return
+        row = min(max(0, row), len(items) - 1)
+        order = list(range(row, len(items))) + list(range(row - 1, -1, -1))
+        target = next((i for i in order if isinstance(items[i], Entry)), None)
+        if target is None:
+            return
+        idx = grid.model_.index(target)
+        grid.selectionModel().setCurrentIndex(idx, grid.selectionModel().SelectionFlag.ClearAndSelect)
 
     def _file_changed(self, path: str):
         """Un file è stato modificato (es. ruotato nel visualizzatore): aggiorna la sua voce,
@@ -547,11 +579,13 @@ class LibraryPage(QWidget):
             self.empty.setText("Caricamento della libreria…")
 
         def work(task):
-            entries = scan_library(root, self.dates,
-                                   progress=lambda d, t: task.report("", d, t), cancelled=task.is_cancelled)
+            errors: list = []
+            entries = scan_library(root, self.dates, progress=lambda d, t: task.report("", d, t),
+                                   cancelled=task.is_cancelled, errors=errors)
             # etichette di foto spostate o rinominate fuori dall'app
             relinked = self.tags.store.relink(e.path for e in entries) if entries else 0
-            return entries, relinked
+            thumbs.prune(self.provider.cache_dir)  # la cache delle miniature non cresce all'infinito
+            return entries, relinked, len(errors)
 
         task = Task(work)
         # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
@@ -576,12 +610,17 @@ class LibraryPage(QWidget):
     def _on_loaded(self, task, root: str, result):
         if task is not self.task:
             return
-        entries, relinked = result
+        entries, relinked, unreadable = result
         self.task = None
         self.root = root
         self.settings.setValue("library_root", root)
+        self.provider.retry_failed()
         self.progress.hide()
         self._set_entries(entries)
+        if unreadable:
+            self.status.emit(f"{len(self.public)} foto e video · {unreadable} "
+                             f"{'cartella non leggibile' if unreadable == 1 else 'cartelle non leggibili'} "
+                             "(permessi)")
         if relinked:
             self.tags.changed.emit()
 

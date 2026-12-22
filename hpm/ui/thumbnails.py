@@ -49,7 +49,9 @@ class ThumbnailProvider(QObject):
         os.makedirs(cache_dir, exist_ok=True)
         self._mem: OrderedDict[str, QPixmap] = OrderedDict()
         self._mem_bytes = 0
-        self._failed: set[str] = set()
+        # miniature non riuscite, con la data di modifica del file di allora: se il file cambia
+        # (es. era ancora in copia) si riprova
+        self._failed: dict[str, float | None] = {}
         self._queued: set[str] = set()
         self._stack: list[tuple[str, float]] = []
         self._lock = threading.Lock()
@@ -65,15 +67,19 @@ class ThumbnailProvider(QObject):
         if pm is not None:
             self._mem.move_to_end(path)
             return pm
-        if path in self._failed or path in self._queued:
-            if path in self._queued and not is_video(path):
+        if path in self._queued:
+            if not is_video(path):
                 self._bump(path)
             return None
+        if path in self._failed:
+            if mtime is None or mtime == self._failed[path]:
+                return None
+            del self._failed[path]  # il file è cambiato: si riprova
         if mtime is None:
             try:
                 mtime = os.path.getmtime(path)
             except OSError:
-                self._failed.add(path)
+                self._failed[path] = None
                 return None
         cached = thumbs.cache_path(self.cache_dir, path, mtime)
         if os.path.exists(cached):
@@ -91,7 +97,20 @@ class ThumbnailProvider(QObject):
     def invalidate(self, path: str):
         """Il file è cambiato (es. ruotato): la miniatura va rifatta."""
         self._forget(path)
-        self._failed.discard(path)
+        self._failed.pop(path, None)
+
+    def discard(self, path: str, mtime: float):
+        """Il file non deve lasciare tracce (es. reso privato): miniatura via dalla memoria e dal
+        disco. `mtime` è la data di modifica con cui era stata creata."""
+        self.invalidate(path)
+        try:
+            os.remove(thumbs.cache_path(self.cache_dir, path, mtime))
+        except OSError:
+            pass
+
+    def retry_failed(self):
+        """Alla rilettura della libreria si riprovano tutte le miniature non riuscite."""
+        self._failed.clear()
 
     def is_failed(self, path: str) -> bool:
         return path in self._failed
@@ -136,7 +155,10 @@ class ThumbnailProvider(QObject):
         self._queued.discard(path)
         pm = QPixmap(out) if out else QPixmap()
         if pm.isNull():
-            self._failed.add(path)
+            try:
+                self._failed[path] = os.path.getmtime(path)
+            except OSError:
+                self._failed[path] = None
         else:
             self._remember(path, pm)
         self.ready.emit(path)

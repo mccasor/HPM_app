@@ -369,7 +369,10 @@ class MediaGrid(QListView):
         QTimer.singleShot(0, lambda: self.activatedItem.emit(item))
 
     def set_items(self, items):
-        self.provider.clear_pending()
+        # la coda delle miniature è condivisa tra le griglie: la si svuota solo se questa griglia
+        # è quella visibile (le altre hanno ancora richieste utili)
+        if self.isVisible():
+            self.provider.clear_pending()
         self.model_.set_items(items)
         self.scrollToTop()
         QTimer.singleShot(0, self.scrollToTop)  # dopo il nuovo layout

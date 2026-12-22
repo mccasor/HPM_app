@@ -30,11 +30,21 @@ _TAG_DATETIME_ORIGINAL = 36867
 _TAG_DATETIME_DIGITIZED = 36868
 _TAG_DATETIME = 306
 
-_MIN_YEAR = 1971
+_MIN_YEAR = 1971           # metadati (EXIF, video): prima di così è un orologio non impostato
+_MIN_FILENAME_YEAR = 1990  # nei nomi dei file 19xx è più spesso un numero qualsiasi che una data
 _FILENAME_DATE = re.compile(
     r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])"
-    r"(?:[-_ T.]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d))?(?!\d)"
+    # ora facoltativa, con i millisecondi che alcuni telefoni aggiungono (PXL_20230512_101530123)
+    r"(?:[-_ T.]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:\d{3})?)?(?!\d)"
 )
+
+
+def plausible(dt: datetime | None, min_year: int = _MIN_YEAR) -> datetime | None:
+    """`dt` se è una data di scatto credibile: non prima di `min_year` e non nel futuro (con un
+    giorno di margine per i fusi orari). Altrimenti None."""
+    if dt is None or dt.year < min_year or dt > datetime.now() + timedelta(days=1):
+        return None
+    return dt
 
 
 def ext_of(path: str | os.PathLike) -> str:
@@ -66,8 +76,7 @@ def _parse_exif_date(value) -> datetime | None:
             dt = datetime.strptime(value[:n], fmt)
         except ValueError:
             continue
-        if dt.year >= _MIN_YEAR:
-            return dt
+        return plausible(dt)
     return None
 
 
@@ -148,7 +157,7 @@ def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
                         dt = datetime(*map(int, m.groups()))  # ora locale dello scatto
                     except ValueError:
                         return None
-                    return dt if dt.year >= _MIN_YEAR else None
+                    return plausible(dt)
     return None
 
 
@@ -162,7 +171,7 @@ def _mvhd_date(f, s: int) -> datetime | None:
     dt = _QT_EPOCH + timedelta(seconds=secs)
     if dt.year < _MIN_YEAR:
         return None
-    return dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)  # mvhd è in UTC
+    return plausible(dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None))  # mvhd è in UTC
 
 
 def video_date(path: str | os.PathLike) -> datetime | None:
@@ -201,9 +210,10 @@ def filename_date(path: str | os.PathLike) -> datetime | None:
         return None
     y, mo, d, h, mi, s = m.groups()
     try:
-        return datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0))
+        dt = datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0))
     except ValueError:
         return None
+    return plausible(dt, _MIN_FILENAME_YEAR)
 
 
 def file_date(path: str | os.PathLike) -> datetime:
@@ -235,8 +245,9 @@ def month_label(dt: datetime) -> str:
     return f"{MONTH_NAMES[dt.month]} {dt.year}"
 
 
-def iter_media(root: str | os.PathLike, recursive: bool = True):
-    """Percorre la cartella restituendo i percorsi dei file multimediali (salta le cartelle nascoste)."""
+def iter_media(root: str | os.PathLike, recursive: bool = True, errors: list | None = None):
+    """Percorre la cartella restituendo i percorsi dei file multimediali (salta le cartelle nascoste).
+    Le cartelle che non si possono leggere (permessi) finiscono in `errors`, se indicato."""
     root = str(root)
     if not recursive:
         try:
@@ -244,10 +255,12 @@ def iter_media(root: str | os.PathLike, recursive: bool = True):
                 for e in sorted(it, key=lambda e: e.name.lower()):
                     if e.is_file() and is_media(e.name):
                         yield e.path
-        except OSError:
+        except OSError as e:
+            if errors is not None:
+                errors.append(e)
             return
         return
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=errors.append if errors is not None else None):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for name in sorted(filenames, key=str.lower):
             if is_media(name):

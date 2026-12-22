@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 
 from PIL import Image
 
@@ -40,10 +41,43 @@ def make_thumbnail(path: str, cache_dir: str, mtime: float | None = None,
         elif img.mode != "RGB":
             img = img.convert("RGB")
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        tmp = out + ".tmp"
-        img.save(tmp, "JPEG", quality=85)
-        os.replace(tmp, out)
+        # nome temporaneo diverso per ogni thread: due lavori sulla stessa miniatura non si pestano
+        tmp = f"{out}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            img.save(tmp, "JPEG", quality=85)
+            os.replace(tmp, out)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         return out
     except Exception:
         return None
 
+
+
+def prune(cache_dir: str, max_bytes: int = 1500 * 1024 * 1024) -> int:
+    """Tiene la cache delle miniature sotto `max_bytes` eliminando quelle usate meno di recente
+    (le miniature di file cambiati o spariti restano altrimenti per sempre). Restituisce quante
+    ne ha eliminate."""
+    files = []
+    total = 0
+    for dirpath, _dirs, names in os.walk(cache_dir):
+        for n in names:
+            p = os.path.join(dirpath, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            files.append((max(st.st_atime, st.st_mtime), st.st_size, p))
+            total += st.st_size
+    removed = 0
+    for _t, size, p in sorted(files):
+        if total <= max_bytes:
+            break
+        try:
+            os.remove(p)
+            total -= size
+            removed += 1
+        except OSError:
+            pass
+    return removed

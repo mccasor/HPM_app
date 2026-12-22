@@ -10,7 +10,7 @@ from datetime import datetime
 
 import pytest
 
-from hpm.core import organizer
+from hpm.core import fsutil, organizer
 from hpm.core.tags import TagStore
 
 
@@ -148,10 +148,10 @@ def test_failed_copy_leaves_no_partial_file(make_photo, tmp_path, monkeypatch, c
     def cross_device(a, b):  # spostamento verso un altro disco: niente rinomina
         raise OSError(errno.EXDEV, "Invalid cross-device link")
 
-    monkeypatch.setattr(organizer.shutil, "copy2", _disk_full)
-    monkeypatch.setattr(organizer.os, "rename", cross_device)
+    monkeypatch.setattr(fsutil.shutil, "copy2", _disk_full)
+    monkeypatch.setattr(fsutil.os, "rename", cross_device)
     plan, res = _run(_opts(tmp_path, copy=copy))
-    monkeypatch.setattr(organizer.os, "rename", real_rename)
+    monkeypatch.setattr(fsutil.os, "rename", real_rename)
     assert len(res.errors) == 1 and not res.done
     assert os.listdir(tmp_path / "dst" / "2024" / "Giugno") == []
     assert os.path.exists(src)  # l'originale non si tocca

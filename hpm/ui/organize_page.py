@@ -451,21 +451,24 @@ class OrganizePage(QWidget):
         self._continue(opts, to_import, rejected)
 
     def _continue(self, opts: organizer.Options, to_import, rejected: list[str]):
-        if self._uses_tag():
+        # dopo «Etichetta adesso» si richiede di nuovo: chi chiude il dialogo può ancora annullare
+        while self._uses_tag():
             untagged = sum(1 for it in to_import if not self.tags.tags_of(it.path))
-            if untagged:
-                box = QMessageBox(QMessageBox.Icon.Question, "Foto senza etichetta",
-                                  f"{untagged} foto su {len(to_import)} non hanno etichette e finiranno in "
-                                  f"«{opts.untagged_folder}».\nVuoi etichettarle adesso?", parent=self)
-                now = box.addButton("Etichetta adesso", QMessageBox.ButtonRole.AcceptRole)
-                box.addButton("Continua così", QMessageBox.ButtonRole.DestructiveRole)
-                cancel = box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
-                box.exec()
-                if box.clickedButton() is cancel:
-                    self.phase.setText("Operazione annullata.")
-                    return
-                if box.clickedButton() is now:
-                    self._tag_items(to_import)
+            if not untagged:
+                break
+            box = QMessageBox(QMessageBox.Icon.Question, "Foto senza etichetta",
+                              f"{untagged} foto su {len(to_import)} non hanno etichette e finiranno in "
+                              f"«{opts.untagged_folder}».\nVuoi etichettarle adesso?", parent=self)
+            now = box.addButton("Etichetta adesso", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Continua così", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is cancel:
+                self.phase.setText("Operazione annullata.")
+                return
+            if box.clickedButton() is not now:
+                break
+            self._tag_items(to_import)
         try:
             assignments = organizer.plan(opts, to_import)
         except naming.TemplateError as e:

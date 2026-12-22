@@ -1,15 +1,13 @@
 """Analisi della cartella di origine, piano di spostamento e sua esecuzione."""
 from __future__ import annotations
 
-import errno
 import os
-import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
 from . import duplicates, naming
-from .fsutil import compare_key, inside, same_path, trash
+from .fsutil import compare_key, inside, same_path, transfer, trash
 from .media import image_size, is_video, iter_media, media_date
 
 Progress = Callable[[str, int, int], None]  # (fase, fatti, totale)
@@ -233,34 +231,6 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     return out
 
 
-def _transfer(src: str, dst: str, copy: bool):
-    """Copia o sposta senza mai lasciare un file a metà in `dst`: si scrive in un file temporaneo
-    nella stessa cartella e lo si rinomina solo a copia finita. Non sovrascrive mai."""
-    if os.path.exists(dst):  # comparso nel frattempo
-        raise FileExistsError(dst)
-    if not copy:
-        try:
-            os.rename(src, dst)  # stesso volume: istantaneo, niente copia
-            return
-        except OSError as e:
-            if e.errno != errno.EXDEV:
-                raise
-    part = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.hpm-part")
-    try:
-        shutil.copy2(src, part)
-        if os.path.exists(dst):
-            raise FileExistsError(dst)
-        os.replace(part, dst)
-    except BaseException:
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise
-    if not copy:
-        os.remove(src)
-
-
 def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
             progress: Progress | None = None, cancelled: Callable[[], bool] | None = None) -> Result:
     res = Result()
@@ -272,7 +242,7 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
         try:
             if not same_path(a.item.path, a.target):
                 os.makedirs(os.path.dirname(a.target), exist_ok=True)
-                _transfer(a.item.path, a.target, opts.copy)
+                transfer(a.item.path, a.target, opts.copy)
             res.done.append(a)
         except Exception as e:  # noqa: BLE001 - mostriamo l'errore all'utente
             res.errors.append((a.item.path, str(e)))
@@ -281,7 +251,7 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 if same_path(src, dst):
                     continue
                 try:
-                    _transfer(src, dst, opts.copy)
+                    transfer(src, dst, opts.copy)
                 except Exception as e:  # noqa: BLE001
                     res.errors.append((src, str(e)))
         done += 1

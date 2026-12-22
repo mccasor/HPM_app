@@ -134,6 +134,9 @@ class TagStore:
 
     # --- scrittura ----------------------------------------------------------
     def add(self, paths: Iterable[str], name: str):
+        paths = list(paths)
+        if not paths:  # senza foto non si crea un'etichetta vuota (comparirebbe nei suggerimenti)
+            return
         with self._lock:
             tid = self._tag_id(name, True)
             if tid is None:
@@ -232,10 +235,11 @@ class TagStore:
             missing = {k for k in self._by_key if not os.path.exists(k)}
             if not missing:
                 return 0
-            by_fp: dict[str, str] = {}
+            # più file identici hanno la stessa impronta: si tiene una lista per impronta
+            by_fp: dict[str, list[str]] = {}
             for k, fp in self._db.execute("SELECT key, fp FROM photos WHERE fp IS NOT NULL"):
                 if k in missing:
-                    by_fp[fp] = k
+                    by_fp.setdefault(fp, []).append(k)
             sizes = {fp.split(":", 1)[0] for fp in by_fp}
             moves = []
             for p in existing_paths:
@@ -246,9 +250,9 @@ class TagStore:
                         continue
                 except OSError:
                     continue
-                old = by_fp.pop(fingerprint(p) or "", None)
-                if old:
-                    moves.append((old, p))
+                olds = by_fp.get(fingerprint(p) or "")
+                if olds:
+                    moves.append((olds.pop(), p))
             if moves:
                 self.move_tags(moves)
             return len(moves)

@@ -7,7 +7,7 @@ import sys
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QStackedWidget,
+from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from ..core.library import Entry
@@ -61,8 +61,11 @@ class _FileEvents(QObject):
 file_events = _FileEvents()
 
 
+FULL_SIDE = 6000  # lato massimo della foto a piena risoluzione (solo per lo zoom)
+
+
 class _Loader(QObject):
-    loaded = Signal(str, QImage)
+    loaded = Signal(str, QImage, bool)  # percorso, immagine, a piena risoluzione
 
     def __init__(self):
         super().__init__()
@@ -71,23 +74,26 @@ class _Loader(QObject):
 
 
 class _LoadJob(QRunnable):
-    def __init__(self, path: str, relay: _Loader):
+    def __init__(self, path: str, relay: _Loader, max_side: int, full: bool = False):
         super().__init__()
-        self.path, self.relay = path, relay
+        self.path, self.relay, self.max_side, self.full = path, relay, max_side, full
 
     def run(self):
         if self.path not in self.relay.wanted:   # scorrendo veloce: questa foto non serve piu'
             self.relay.pending.discard(self.path)
             return
         try:
-            img = load_full_image(self.path)
+            img = load_full_image(self.path, self.max_side)
         except Exception:
             img = QImage()
-        self.relay.pending.discard(self.path)
-        self.relay.loaded.emit(self.path, img)
+        if not self.full:
+            self.relay.pending.discard(self.path)
+        self.relay.loaded.emit(self.path, img, self.full)
 
 
 class ImageCanvas(QWidget):
+    zoomed_in = Signal()  # serve più dettaglio: il visualizzatore carica la piena risoluzione
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.image = QImage()
@@ -101,6 +107,12 @@ class ImageCanvas(QWidget):
         self.image = img
         self.message = message
         self.reset()
+
+    def replace_image(self, img: QImage):
+        """Stessa foto a una risoluzione diversa: zoom e posizione restano (sono relativi alla
+        dimensione adattata alla finestra, che non cambia)."""
+        self.image = img
+        self.update()
 
     def reset(self):
         self.zoom = 1.0
@@ -134,6 +146,8 @@ class ImageCanvas(QWidget):
         old = self._target()
         factor = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
         self.zoom = max(1.0, min(12.0, self.zoom * factor))
+        if self.zoom > 1.0:
+            self.zoomed_in.emit()
         if self.zoom == 1.0:
             self.offset = QPointF()
         else:  # zoom attorno al cursore
@@ -151,6 +165,7 @@ class ImageCanvas(QWidget):
             self.zoom = 1.0 / max(0.01, self._fit_scale())  # 100%
             if self.zoom <= 1.0:
                 self.zoom = 2.0
+            self.zoomed_in.emit()
             self.update()
 
     def mousePressEvent(self, e):
@@ -238,9 +253,17 @@ class Viewer(QDialog):
         self.entries, self.index, self.provider = entries, index, provider
         self.relay = _Loader()   # senza genitore: i lavori in corso possono finire anche dopo la chiusura
         self.relay.loaded.connect(self._on_loaded)
+        # foto decodificate alla misura dello schermo (non a piena risoluzione: con 6 foto da 24 MP
+        # si arrivava a ~500 MB); la piena risoluzione si carica solo per lo zoom della corrente
         self._cache: dict[str, QImage] = {}
+        self._detail: str | None = None  # foto corrente già caricata (o in caricamento) a piena risoluzione
+        screen = self.screen() or QApplication.primaryScreen()
+        size = screen.size() if screen else QSize(1920, 1080)
+        dpr = screen.devicePixelRatio() if screen else 1.0
+        self.screen_side = max(1600, int(max(size.width(), size.height()) * dpr))
 
         self.canvas = ImageCanvas()
+        self.canvas.zoomed_in.connect(self._want_detail)
         self.video = None
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
@@ -332,6 +355,7 @@ class Viewer(QDialog):
         self.go(self.index + d)
 
     def go(self, i: int):
+        self._detail = None
         if not self.entries:
             return
         self.index = max(0, min(len(self.entries) - 1, i))
@@ -366,7 +390,8 @@ class Viewer(QDialog):
         for n in near:
             if not n.is_video and n.path not in self._cache and n.path not in self.relay.pending:
                 self.relay.pending.add(n.path)
-                QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay), 1 if n is e else 0)
+                QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay, self.screen_side),
+                                                   1 if n is e else 0)
 
     def toggle_favorite(self):
         if self.tags is None or not self.entries:
@@ -388,6 +413,7 @@ class Viewer(QDialog):
         new = Entry(e.path, e.date, mtime)
         self.entries[self.index] = new
         self._cache.pop(e.path, None)
+        self._detail = None
         self.relay.pending.discard(e.path)
         if self.provider is not None:
             self.provider.invalidate(e.path)
@@ -418,7 +444,21 @@ class Viewer(QDialog):
         from .tags_ui import TagDialog
         run_modal(TagDialog(self.tags, [self.current.path], self))
 
-    def _on_loaded(self, path: str, img: QImage):
+    def _want_detail(self):
+        e = self.current if self.entries else None
+        if not e or e.is_video or self._detail == e.path:
+            return
+        img = self.canvas.image
+        if img.isNull() or max(img.width(), img.height()) < self.screen_side:
+            return  # la foto è già intera: non c'è altro dettaglio da caricare
+        self._detail = e.path
+        QThreadPool.globalInstance().start(_LoadJob(e.path, self.relay, FULL_SIDE, full=True), 1)
+
+    def _on_loaded(self, path: str, img: QImage, full: bool = False):
+        if full:
+            if path == self.current.path and self._detail == path and not img.isNull():
+                self.canvas.replace_image(img)  # non va in cache: serve solo finché la si guarda
+            return
         if img.isNull():
             if path == self.current.path:
                 self.canvas.set_image(QImage(), "Impossibile aprire questa foto")
@@ -431,6 +471,14 @@ class Viewer(QDialog):
                 del self._cache[k]
         if path == self.current.path:
             self.canvas.set_image(img)
+
+    def keyPressEvent(self, e):
+        # come su macOS: Esc in schermo intero esce solo dallo schermo intero
+        if e.key() == Qt.Key.Key_Escape and self.isFullScreen():
+            self.showNormal()
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
     def done(self, r):
         # Esc passa da reject()/done() e non da closeEvent: il video va fermato qui

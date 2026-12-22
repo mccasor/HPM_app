@@ -36,30 +36,42 @@ class DateCache:
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(db_path, check_same_thread=False)
-        self._db.execute("CREATE TABLE IF NOT EXISTS dates (path TEXT PRIMARY KEY, mtime REAL, "
-                         "size INTEGER, ts REAL)")
+        # la data di scatto si salva com'è (testo ISO, senza fuso): un timestamp sposterebbe di
+        # un'ora gli orari che non esistono nel giorno del cambio dell'ora (02:30 -> 03:30).
+        # La vecchia tabella «dates» (con il timestamp) è solo una cache: si butta.
+        self._db.executescript("""
+            DROP TABLE IF EXISTS dates;
+            CREATE TABLE IF NOT EXISTS shot_dates (path TEXT PRIMARY KEY, mtime REAL, size INTEGER,
+                                                   taken TEXT);
+        """)
         self._db.commit()
 
-    def load_under(self, root: str) -> dict[str, tuple[float, int, float]]:
+    def load_under(self, root: str) -> dict[str, tuple[float, int, datetime]]:
         prefix = os.path.join(os.path.abspath(root), "")
         with self._lock:
             rows = self._db.execute(
-                "SELECT path, mtime, size, ts FROM dates WHERE substr(path, 1, ?) = ?",
+                "SELECT path, mtime, size, taken FROM shot_dates WHERE substr(path, 1, ?) = ?",
                 (len(prefix), prefix)).fetchall()
-        return {p: (m, s, t) for p, m, s, t in rows}
+        out = {}
+        for p, m, s, t in rows:
+            try:
+                out[p] = (m, s, datetime.fromisoformat(t))
+            except (TypeError, ValueError):
+                pass  # riga illeggibile: la data si rilegge dal file
+        return out
 
-    def store(self, rows: list[tuple[str, float, int, float]]):
+    def store(self, rows: list[tuple[str, float, int, str]]):
         if not rows:
             return
         with self._lock:
-            self._db.executemany("INSERT OR REPLACE INTO dates VALUES (?, ?, ?, ?)", rows)
+            self._db.executemany("INSERT OR REPLACE INTO shot_dates VALUES (?, ?, ?, ?)", rows)
             self._db.commit()
 
     def forget(self, paths: list[str]):
         if not paths:
             return
         with self._lock:
-            self._db.executemany("DELETE FROM dates WHERE path = ?", [(p,) for p in paths])
+            self._db.executemany("DELETE FROM shot_dates WHERE path = ?", [(p,) for p in paths])
             self._db.commit()
 
     def close(self):
@@ -69,11 +81,12 @@ class DateCache:
 
 def scan_library(root: str, cache: DateCache | None = None,
                  progress: Callable[[int, int], None] | None = None,
-                 cancelled: Callable[[], bool] | None = None) -> list[Entry]:
-    """Tutte le foto/video sotto `root`, dalla più recente."""
+                 cancelled: Callable[[], bool] | None = None,
+                 errors: list | None = None) -> list[Entry]:
+    """Tutte le foto/video sotto `root`, dalla più recente. Le cartelle illeggibili vanno in `errors`."""
     root = os.path.abspath(root)
     files: list[tuple[str, float, int]] = []
-    for p in iter_media(root):
+    for p in iter_media(root, errors=errors):
         if cancelled and cancelled():
             return []
         try:
@@ -89,10 +102,10 @@ def scan_library(root: str, cache: DateCache | None = None,
             return []
         hit = known.pop(p, None)
         if hit and hit[0] == mtime and hit[1] == size:
-            dt = datetime.fromtimestamp(hit[2])
+            dt = hit[2]
         else:
             dt = media_date(p)
-            fresh.append((p, mtime, size, dt.timestamp()))
+            fresh.append((p, mtime, size, dt.isoformat()))
             if cache and len(fresh) >= 500:
                 cache.store(fresh)
                 fresh = []

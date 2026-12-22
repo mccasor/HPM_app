@@ -28,6 +28,25 @@ a = Analysis(
 )
 # il modulo video di OpenCV (FFmpeg, ~30 MB) non serve: i video li gestisce Qt
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
+
+# Parti di Qt che arrivano solo tramite plugin che l'app non usa (usa QtCore/Gui/Widgets/Multimedia):
+# - imageformats/qpdf -> QtPdf
+# - platforminputcontexts (tastiera virtuale) -> QtVirtualKeyboard, QtQuick, QtQml*, QtOpenGL
+# - tls, networkinformation, generic (TUIO touch): rete di Qt non usata (gli aggiornamenti usano urllib)
+# QtNetwork resta: QtMultimedia ne dipende.
+QT_UNUSED = (
+    "QtPdf", "libqpdf", "QtQuick", "QtQml", "QtVirtualKeyboard", "QtOpenGL",
+    "plugins/platforminputcontexts", "plugins/tls", "plugins/networkinformation", "plugins/generic",
+)
+
+
+def _qt_used(entry):
+    dest = entry[0].replace("\\", "/")
+    return not (("PySide6/" in dest or dest.startswith("PySide6")) and any(x in dest for x in QT_UNUSED))
+
+
+a.binaries = [b for b in a.binaries if _qt_used(b)]
+a.datas = [d for d in a.datas if _qt_used(d)]
 pyz = PYZ(a.pure)
 
 if sys.platform == "darwin":

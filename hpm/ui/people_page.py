@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
@@ -16,6 +16,10 @@ from ..core.tags import clean_name
 from .tags_ui import Tags
 from .tasks import Task
 from .widgets import run_modal, segmented
+
+
+REFRESH_DELAY_MS = 150  # attesa per raccogliere più modifiche in un solo aggiornamento
+FILL_BATCH = 200        # gruppi aggiunti alla lista «Da identificare» per volta
 
 
 class FaceService(QObject):
@@ -548,9 +552,16 @@ class PeoplePage(QWidget):
         lay.addWidget(self.stack, 1)
         lay.addWidget(privacy)
         self.analyze_btn.setEnabled(service.available())
-        service.changed.connect(self.refresh)
+        # più modifiche ravvicinate (es. una cancellazione multipla) producono un solo aggiornamento
+        self._refresh_timer = QTimer(self, singleShot=True, interval=REFRESH_DELAY_MS)
+        self._refresh_timer.timeout.connect(self.refresh)
+        service.changed.connect(self._refresh_timer.start)
         service.busy_changed.connect(self._on_busy)
         self._groups: list[list[int]] = []
+        self._groups_key = None  # (archivio, soglia, impronta dei volti da identificare) dei gruppi mostrati
+        self._fill_pos = 0       # quanti gruppi sono già nella lista «Da identificare»
+        self._fill_timer = QTimer(self, singleShot=True, interval=0)
+        self._fill_timer.timeout.connect(self._fill_unknown)
         self.refresh()
 
     def _make_empty_state(self) -> QWidget:
@@ -606,6 +617,7 @@ class PeoplePage(QWidget):
         self.refresh()
 
     def refresh(self):
+        self._refresh_timer.stop()
         store = self.service.store
         scanned, total, unknown = store.stats()
         persons = store.persons()
@@ -616,15 +628,30 @@ class PeoplePage(QWidget):
             it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{p.photos} foto")
             it.setData(Qt.ItemDataRole.UserRole, p.id)
             self.people.addItem(it)
-        self._groups = store.unknown_groups(self.service.threshold)
-        self.unknown.clear()
-        for i, g in enumerate(self._groups[:500]):
-            it = QListWidgetItem(face_icon(store, g[0], 130), f"{len(g)} volt{'o' if len(g) == 1 else 'i'}")
-            it.setData(Qt.ItemDataRole.UserRole, i)
-            self.unknown.addItem(it)
+        # i gruppi si ricalcolano solo se i volti da identificare (o la soglia) sono cambiati
+        key = (id(store), self.service.threshold, store.unknown_signature())
+        if key != self._groups_key:
+            self._groups_key = key
+            self._groups = store.unknown_groups(self.service.threshold)
+            self.unknown.clear()
+            self._fill_pos = 0
+            self._fill_unknown()
         self.tab_btns[0].setText(f"Persone ({len(persons)})")
         self.tab_btns[1].setText(f"Da identificare ({len(self._groups)})")
         self._sync_stack()
+
+    def _fill_unknown(self):
+        """Aggiunge i gruppi alla lista a blocchi: tutti raggiungibili, senza bloccare l'interfaccia."""
+        store = self.service.store
+        end = min(len(self._groups), self._fill_pos + FILL_BATCH)
+        for i in range(self._fill_pos, end):
+            g = self._groups[i]
+            it = QListWidgetItem(face_icon(store, g[0], 130), f"{len(g)} volt{'o' if len(g) == 1 else 'i'}")
+            it.setData(Qt.ItemDataRole.UserRole, i)
+            self.unknown.addItem(it)
+        self._fill_pos = end
+        if end < len(self._groups):
+            self._fill_timer.start()
 
     def _open_person(self, item):
         run_modal(PersonDialog(self.service, item.data(Qt.ItemDataRole.UserRole), self.library.provider, self.window()))
