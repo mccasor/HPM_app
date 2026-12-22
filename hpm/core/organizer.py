@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Callable
 
 from . import duplicates, naming
-from .fsutil import free_path, inside, path_key, same_path, trash
+from .fsutil import compare_key, free_path, inside, same_path, trash
 from .media import image_size, iter_media, media_date
 
 Progress = Callable[[str, int, int], None]  # (fase, fatti, totale)
@@ -154,7 +154,7 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
         target = free_path(
             folder, lambda n: naming.file_name(opts.name_template, item.date, item.name, n, tag),
             start=1 if counter_always else None, taken=taken, reuse=item.path)
-        taken.add(path_key(target))
+        taken.add(compare_key(target))
         out.append(Assignment(item, target, tag))
     return out
 

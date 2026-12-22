@@ -4,7 +4,12 @@ etichette e volti: confronto dei percorsi, scelta di un nome libero e spostament
 from __future__ import annotations
 
 import os
+import sys
+import unicodedata
 from typing import Callable, Iterable
+
+# APFS e NTFS di solito non distinguono maiuscole/minuscole né le forme Unicode (NFC/NFD)
+_CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
 
 def path_key(path: str) -> str:
@@ -12,13 +17,22 @@ def path_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def compare_key(path: str) -> str:
+    """Chiave per decidere se due percorsi sono lo stesso file, come fa il file system:
+    su macOS e Windows ignora maiuscole/minuscole e forma Unicode. Non va salvata nei database."""
+    key = path_key(path)
+    if _CASE_INSENSITIVE:
+        key = unicodedata.normalize("NFC", key).casefold()
+    return key
+
+
 def same_path(a: str, b: str) -> bool:
-    return path_key(a) == path_key(b)
+    return compare_key(a) == compare_key(b)
 
 
 def inside(child: str, parent: str) -> bool:
     """True se `child` è `parent` o sta (a qualsiasi profondità) dentro `parent`."""
-    child, parent = path_key(child), path_key(parent)
+    child, parent = compare_key(child), compare_key(parent)
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
@@ -31,12 +45,12 @@ def free_path(
 ) -> str:
     """Primo percorso libero in `folder` provando name_for(start), poi name_for(1), name_for(2)…
 
-    Un percorso è libero se non esiste e non è in `taken` (chiavi di path_key). `reuse` è un file
+    Un percorso è libero se non esiste e non è in `taken` (chiavi di compare_key). `reuse` è un file
     che può restare dov'è: se il nome coincide con lui, va bene lo stesso."""
     n = start
     while True:
         target = os.path.join(folder, name_for(n))
-        if (taken is None or path_key(target) not in taken) and (
+        if (taken is None or compare_key(target) not in taken) and (
             not os.path.exists(target)
             or (reuse is not None and same_path(target, reuse))
         ):

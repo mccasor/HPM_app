@@ -11,7 +11,7 @@ from .media import is_image, load_oriented
 
 # Soglie di distanza di Hamming sul dHash a 64 bit
 SENSITIVITY = {
-    "identiche": 0,      # solo contenuto identico al byte o immagine praticamente uguale
+    "identiche": -1,     # solo file identici byte per byte: l'hash percettivo non conta
     "molto simili": 4,
     "simili": 10,
 }
@@ -28,19 +28,32 @@ def content_hash(path: str, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+# Sotto queste soglie un'immagine è quasi uniforme (cielo, muro, foto nera, prato): il suo dHash
+# è 0 o quasi, uguale a quello di tante altre foto diverse, e non dice niente sulla somiglianza.
+MIN_CONTRAST = 4.0  # deviazione standard minima dei livelli di grigio (0-255) dell'anteprima
+MIN_BITS = 4        # bit a 1 (e a 0) minimi nell'hash
+
+
 def dhash(path: str, size: int = 8) -> int | None:
-    """Difference hash a 64 bit; None per video o file illeggibili."""
+    """Difference hash a 64 bit; None per video, file illeggibili e immagini quasi uniformi."""
     if not is_image(path):
         return None
     try:
         img = load_oriented(path, "L", (size * 16, size * 16))  # decodifica JPEG ridotta: più veloce
-        px = img.convert("L").resize((size + 1, size), Image.LANCZOS).load()
+        small = img.convert("L").resize((size + 1, size), Image.LANCZOS)
     except Exception:
         return None
+    values = small.tobytes()  # un byte per pixel (modo "L")
+    mean = sum(values) / len(values)
+    if (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5 < MIN_CONTRAST:
+        return None
+    px = small.load()
     value = 0
     for y in range(size):
         for x in range(size):
             value = (value << 1) | (1 if px[x, y] > px[x + 1, y] else 0)
+    if not MIN_BITS <= value.bit_count() <= size * size - MIN_BITS:
+        return None
     return value
 
 
@@ -145,7 +158,7 @@ def group_similar(
                 uf.union(by_content[key], i)
             else:
                 by_content[key] = i
-        if dh is not None:
+        if dh is not None and threshold >= 0:
             radius = threshold
             for j in tree.query(dh, radius):
                 uf.union(i, j)

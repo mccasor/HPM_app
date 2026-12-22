@@ -13,7 +13,11 @@ from ..core import thumbs
 from ..core.media import is_video
 
 _MAX_PENDING = 400
-_MEM_CACHE = 2000
+_MEM_BYTES = 200 * 1024 * 1024  # tetto della cache in memoria (una miniatura 360×270 pesa ~390 KB)
+
+
+def _pixmap_bytes(pm: QPixmap) -> int:
+    return pm.width() * pm.height() * max(1, pm.depth()) // 8
 
 
 class _Relay(QObject):
@@ -44,6 +48,7 @@ class ThumbnailProvider(QObject):
         self.cache_dir = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
         self._mem: OrderedDict[str, QPixmap] = OrderedDict()
+        self._mem_bytes = 0
         self._failed: set[str] = set()
         self._queued: set[str] = set()
         self._stack: list[tuple[str, float]] = []
@@ -85,7 +90,7 @@ class ThumbnailProvider(QObject):
 
     def invalidate(self, path: str):
         """Il file è cambiato (es. ruotato): la miniatura va rifatta."""
-        self._mem.pop(path, None)
+        self._forget(path)
         self._failed.discard(path)
 
     def is_failed(self, path: str) -> bool:
@@ -111,10 +116,21 @@ class ThumbnailProvider(QObject):
                     self._stack.append(self._stack.pop(i))
                     break
 
+    def _forget(self, path: str):
+        pm = self._mem.pop(path, None)
+        if pm is not None:
+            self._mem_bytes -= _pixmap_bytes(pm)
+
     def _remember(self, path: str, pm: QPixmap):
+        self._forget(path)
         self._mem[path] = pm
-        if len(self._mem) > _MEM_CACHE:
-            self._mem.popitem(last=False)
+        self._mem_bytes += _pixmap_bytes(pm)
+        while self._mem_bytes > _MEM_BYTES and len(self._mem) > 1:
+            _, old = self._mem.popitem(last=False)  # la meno usata di recente
+            self._mem_bytes -= _pixmap_bytes(old)
+
+    def memory_bytes(self) -> int:
+        return self._mem_bytes
 
     def _on_done(self, path: str, out: str):
         self._queued.discard(path)

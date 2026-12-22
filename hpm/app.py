@@ -257,11 +257,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Aggiornamenti",
                                 f"Non è stato possibile controllare gli aggiornamenti.\n\n{msg}")
 
-    def _after_organize(self, dest: str):
-        if self.library.root and inside(dest, self.library.root):
-            self.library.load(self.library.root)
-        elif not self.library.root:
+    def _after_organize(self, source: str, dest: str):
+        root = self.library.root
+        if not root:
             self.library.load(dest)
+            return
+        # la libreria cambia se dei file sono entrati (destinazione) o usciti (origine): basta
+        # che una delle due cartelle si sovrapponga alla libreria, sopra o sotto la sua radice
+        if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
+            self.library.load(root)
 
     def _after_delete(self, paths: list[str]):
         self.faces.store.forget(paths)

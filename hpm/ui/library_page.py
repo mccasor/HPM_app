@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QF
                                QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ..core.fsutil import move_to_trash
+from ..core.fsutil import inside, move_to_trash
 from ..core.library import DateCache, Entry, group_by_month, scan_library
 from ..core.media import MONTH_NAMES
 from ..core.tags import FAVORITE, clean_name
@@ -536,9 +536,10 @@ class LibraryPage(QWidget):
             return
         if self.task:
             self.task.cancel()
-        self.root = os.path.normpath(root)
-        self.settings.setValue("library_root", self.root)
-        self.root_label.setText(self.root)
+        # self.root resta quello della libreria mostrata finché la nuova non è pronta: le azioni
+        # sulle foto ancora a schermo (private, cestino…) devono agire sulla loro libreria
+        root = os.path.normpath(root)
+        self.root_label.setText(root)
         self.progress.setRange(0, 0)
         self.progress.show()
         self.status.emit("Lettura della libreria…")
@@ -546,7 +547,7 @@ class LibraryPage(QWidget):
             self.empty.setText("Caricamento della libreria…")
 
         def work(task):
-            entries = scan_library(self.root, self.dates,
+            entries = scan_library(root, self.dates,
                                    progress=lambda d, t: task.report("", d, t), cancelled=task.is_cancelled)
             # etichette di foto spostate o rinominate fuori dall'app
             relinked = self.tags.store.relink(e.path for e in entries) if entries else 0
@@ -555,12 +556,13 @@ class LibraryPage(QWidget):
         task = Task(work)
         # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
         task.progress.connect(lambda *a, t=task: t is self.task and self._on_progress(*a))
-        task.finished.connect(lambda entries, t=task: self._on_loaded(t, entries))
+        task.finished.connect(lambda entries, t=task: self._on_loaded(t, root, entries))
         task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(msg))
         self.task = task.start()
 
     def _load_failed(self, msg: str):
         self.task = None
+        self.root_label.setText(self.root or "Nessuna cartella scelta")
         self.progress.hide()
         self.status.emit(f"Errore: {msg}")
         if self.index is None:
@@ -571,11 +573,13 @@ class LibraryPage(QWidget):
         self.progress.setValue(done)
         self.status.emit(f"Lettura della libreria… {done}/{total}")
 
-    def _on_loaded(self, task, result):
+    def _on_loaded(self, task, root: str, result):
         if task is not self.task:
             return
         entries, relinked = result
         self.task = None
+        self.root = root
+        self.settings.setValue("library_root", root)
         self.progress.hide()
         self._set_entries(entries)
         if relinked:
@@ -587,8 +591,7 @@ class LibraryPage(QWidget):
         self.index = FolderIndex(self.root, entries)
         videos = sum(1 for e in self.public if e.is_video)
         self.status.emit(f"{len(self.public) - videos} foto e {videos} video")
-        inside = self.folder and os.path.commonpath([self.folder, self.root]) == self.root
-        keep_folder = self.folder if inside else self.root
+        keep_folder = self.folder if self.folder and inside(self.folder, self.root) else self.root
         if not os.path.isdir(keep_folder):
             keep_folder = self.root
         bar = self.folder_grid.verticalScrollBar()

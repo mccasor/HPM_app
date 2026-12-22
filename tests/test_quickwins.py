@@ -33,7 +33,7 @@ def test_free_path_respects_taken_and_reuse(tmp_path):
     assert fsutil.free_path(str(tmp_path), name, reuse=str(tmp_path / "x.jpg")) == str(
         tmp_path / "x.jpg"
     )
-    taken = {fsutil.path_key(str(tmp_path / "x_1.jpg"))}
+    taken = {fsutil.compare_key(str(tmp_path / "x_1.jpg"))}
     assert fsutil.free_path(str(tmp_path), name, taken=taken) == str(
         tmp_path / "x_2.jpg"
     )

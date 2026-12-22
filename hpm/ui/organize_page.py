@@ -70,7 +70,7 @@ class FolderField(QWidget):
 
 class OrganizePage(QWidget):
     status = Signal(str)
-    organized = Signal(str)  # cartella di destinazione, a lavoro finito
+    organized = Signal(str, str)  # cartelle di origine e di destinazione, a lavoro finito
 
     def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, faces=None, parent=None):
         super().__init__(parent)
@@ -548,4 +548,4 @@ class OrganizePage(QWidget):
             summary += f", {len(res.errors)} errori"
         self.phase.setText(summary + ".")
         self.status.emit(summary)
-        self.organized.emit(opts.destination)
+        self.organized.emit(opts.source, opts.destination)
