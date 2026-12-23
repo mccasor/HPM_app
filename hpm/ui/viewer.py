@@ -14,7 +14,9 @@ from ..core.library import Entry
 from ..core.media import MONTH_NAMES
 from ..core.rotate import RotateError, can_rotate
 from ..core.rotate import rotate as rotate_file
+from ..core.tags import FAVORITE
 from .icons import heart_icon, rotate_icon
+from .tag_drawer import TagDrawer
 from .widgets import ElidedLabel, run_modal
 
 ROT_LEFT_KEY = "⌘R" if sys.platform == "darwin" else "Ctrl+R"
@@ -245,6 +247,8 @@ class VideoPanel(QWidget):
 
 
 class Viewer(QDialog):
+    drawer_open = False  # il pannello delle etichette resta come lo si è lasciato, anche nella foto dopo
+
     def __init__(self, entries: list[Entry], index: int, provider=None, parent=None, tags=None):
         super().__init__(parent)
         self.tags = tags
@@ -268,7 +272,7 @@ class Viewer(QDialog):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
 
-        # nome, data ed etichette possono essere lunghissimi: si accorciano con «…» (testo intero
+        # nome e data possono essere lunghissimi: si accorciano con «…» (testo intero
         # nel tooltip) invece di allargare il visualizzatore oltre lo schermo
         self.title = ElidedLabel(mode=Qt.TextElideMode.ElideRight)
         self.title.setObjectName("viewerTitle")
@@ -285,10 +289,6 @@ class Viewer(QDialog):
         reveal.clicked.connect(lambda: reveal_in_file_manager(self.current.path))
         open_b = QPushButton("Apri con…")
         open_b.clicked.connect(lambda: open_with_default_app(self.current.path))
-        tag_b = QPushButton("Etichette")
-        tag_b.setToolTip("Etichette della foto (T)")
-        tag_b.clicked.connect(self.edit_tags)
-        tag_b.setVisible(tags is not None)
         self.fav_b = QPushButton()
         self.fav_b.setObjectName("iconBtn")
         self.fav_b.setFixedSize(28, 28)
@@ -312,7 +312,7 @@ class Viewer(QDialog):
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(8)
-        for b in (prev_b, next_b, self.fav_b, self.rot_l, self.rot_r, tag_b, reveal, open_b):
+        for b in (prev_b, next_b, self.fav_b, self.rot_l, self.rot_r, reveal, open_b):
             # senza focus: frecce, Spazio e T restano alle scorciatoie del visore, nessun bottone le "ruba"
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
@@ -324,7 +324,19 @@ class Viewer(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(top_w)
-        lay.addWidget(self.stack, 1)
+        # accanto alla foto, non sopra: non la copre e funziona anche con i video
+        self.drawer = TagDrawer()
+        self.drawer.setVisible(tags is not None)
+        self.drawer.set_open(Viewer.drawer_open, animate=False)
+        self.drawer.toggled.connect(self._on_drawer)
+        self.drawer.add_requested.connect(self.edit_tags)
+        self.drawer.removed.connect(lambda name: self.tags.remove([self.current.path], name))
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self.stack, 1)
+        body.addWidget(self.drawer)
+        lay.addLayout(body, 1)
 
         for key, fn in ((Qt.Key.Key_Left, lambda: self.step(-1)), (Qt.Key.Key_Right, lambda: self.step(1)),
                         (Qt.Key.Key_Home, lambda: self.go(0)),
@@ -341,6 +353,10 @@ class Viewer(QDialog):
     @property
     def current(self) -> Entry:
         return self.entries[self.index]
+
+    @staticmethod
+    def _on_drawer(is_open: bool):
+        Viewer.drawer_open = is_open
 
     def _toggle_full(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
@@ -431,12 +447,9 @@ class Viewer(QDialog):
         rotatable = can_rotate(e.path)
         for b in (self.rot_l, self.rot_r):
             b.setEnabled(rotatable)
-        text = f"{e.name}   ·   {format_date(e.date)}"
-        if self.tags is not None:
-            names = self.tags.tags_of(e.path)
-            if names:
-                text += "   ·   Etichette: " + ", ".join(names)
-        self.title.setText(text)
+        self.title.setText(f"{e.name}   ·   {format_date(e.date)}")
+        if self.tags is not None:  # i Preferiti si vedono già dal cuore
+            self.drawer.set_names([n for n in self.tags.tags_of(e.path) if n != FAVORITE])
 
     def edit_tags(self):
         if self.tags is None or not self.entries:

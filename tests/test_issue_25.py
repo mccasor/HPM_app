@@ -65,9 +65,15 @@ def test_edge_cases():
 
 def test_speed_5000():
     embs = clustered(5000, 5, 0.9, 5)  # pochi gruppi grandi: milioni di coppie simili
+    # il limite è in rapporto alla velocità del computer (i Mac Intel della CI sono molto più lenti):
+    # un confronto di ogni volto con tutti gli altri. Di solito il raggruppamento ne costa 3-5
+    t = time.perf_counter()
+    for e in embs:
+        (embs @ e).argmax()
+    one_pass = time.perf_counter() - t
     t = time.perf_counter()
     groups = similarity_groups(embs, 0.38)
-    assert time.perf_counter() - t < 3.0
+    assert time.perf_counter() - t < 15 * one_pass
     assert sum(map(len, groups)) == 5000
 
 

@@ -18,7 +18,7 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 - **Per data**: albero anni → mesi.
 - **Etichette**: elenco delle etichette con il conteggio. Con Ctrl/⌘ + clic vedi le foto che le hanno tutte insieme; c'è anche la voce "Senza etichetta". Le etichette si possono rinominare (se il nome esiste già vengono unite) ed eliminare.
 - Per **etichettare**, seleziona una o più foto e premi `T`, oppure usa il tasto destro. Funziona anche dal visualizzatore. Il campo si completa da solo con le etichette esistenti. Le etichette restano salvate nei dati dell'app e seguono i file quando HPM li sposta, copia o rinomina. Se sposti i file a mano, vengono ritrovati alla successiva apertura della libreria.
-- Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. C'è anche "Mostra nella cartella".
+- Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. Le etichette stanno a destra della foto, in un pannello che si apre e si chiude dalla linguetta con il loro numero. C'è anche "Mostra nella cartella".
 - All'avvio si riapre l'ultima cartella usata, compresa la sottocartella in *Cartelle*, e HPM segnala i file **nuovi o mancanti** dall'ultima apertura, con l'elenco (le foto private non compaiono). Se la cartella è su un disco scollegato, collegalo e premi *Aggiorna*: etichette e volti restano salvati. *Analizza le nuove* cerca i volti solo nelle foto aggiunte.
 - Le miniature e le date vengono salvate in cache, quindi le aperture successive sono immediate.
 

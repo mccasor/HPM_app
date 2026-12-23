@@ -172,6 +172,18 @@ QPushButton#viewerNav, QPushButton#iconBtn { padding: 0; }
 QPushButton#viewerNav { font-size: 20px; font-weight: 500; padding-bottom: 2px; }
 #viewerBar QLabel { background: transparent; }
 
+QPushButton#drawerTab { background: #252525; border: none; border-radius: 0; padding: 0; min-height: 0;
+    border-top-left-radius: 10px; border-bottom-left-radius: 10px; }
+QPushButton#drawerTab:hover { background: #3a3a3a; }
+#drawerArrow { background: transparent; color: #ffffff; font-size: 20px; font-weight: 600; }
+#drawerCount { background: #ffd60a; color: #1e1e1e; font-size: 12px; font-weight: 700; border-radius: 9px; }
+#drawerPanel { background: #252525; }
+#drawerPanel QLabel, #drawerList, #drawerScroll { background: transparent; border: none; }
+#drawerTitle { font-size: 14px; font-weight: 700; color: #ffffff; }
+#drawerChip { background: rgba(255, 214, 10, 0.16); border: 1px solid rgba(255, 214, 10, 0.30); border-radius: 15px; }
+#drawerChip QLabel { color: #ffd60a; }
+QPushButton#drawerAdd { text-align: left; padding: 0 14px; border-radius: 15px; }
+
 #tagTitle { font-weight: 700; font-size: 15px; color: #ffffff; padding-bottom: 4px; }
 #tagHeader { font-size: 15px; font-weight: 700; color: #ffffff; padding: 12px 16px; }
 #tagSide { background: #252525; }
