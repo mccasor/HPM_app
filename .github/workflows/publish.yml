@@ -1,0 +1,56 @@
+name: Publish built files
+
+# Publishes a release with files already produced by the Build workflow, without building again:
+# for when a tag build can't finish because no Mac is available on GitHub.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag (vX.Y.Z)"
+        required: true
+      windows_run:
+        description: "Id of the Build run with the Windows exe"
+        required: true
+      intel_run:
+        description: "Id of the Build run with the Intel dmg"
+        required: true
+      arm_run:
+        description: "Id of the Build run with the Apple Silicon dmg"
+        required: true
+
+permissions:
+  contents: write   # to create the release
+  actions: read     # to download the files of the builds
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      WINDOWS_RUN: ${{ inputs.windows_run }}
+      INTEL_RUN: ${{ inputs.intel_run }}
+      ARM_RUN: ${{ inputs.arm_run }}
+    steps:
+      - name: Download the files
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid tag: $TAG"; exit 1; }
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          get() {  # run id, artifact: only from builds of this repository made from the commit of the tag
+            local head name
+            head=$(gh run view "$1" --json headSha --jq .headSha)
+            name=$(gh run view "$1" --json workflowName --jq .workflowName)
+            [ "$head" = "$commit" ] && [ "$name" = "Build" ] || { echo "run $1 ($name, $head) isn't a build of $TAG"; exit 1; }
+            gh run download "$1" --name "HomePhotoManager-$2" --dir dist
+          }
+          get "$WINDOWS_RUN" windows-latest
+          get "$INTEL_RUN" macos-15-intel
+          get "$ARM_RUN" macos-latest
+          ls -l dist
+          # exactly these three, with the version of the tag
+          v=${TAG#v}
+          diff <(cd dist && ls | sort) <(printf '%s\n' HomePhotoManager.exe "HomePhotoManager-$v-arm64.dmg" "HomePhotoManager-$v-x86_64.dmg" | sort)
+      - name: Publish the release
+        run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
