@@ -14,7 +14,7 @@ from typing import Iterable
 import numpy as np
 
 from . import onnx16
-from .fsutil import backup_db, inside, mark_keys_migrated, needs_key_migration, path_key, volume_present
+from .fsutil import backup_db, copy_db, inside, mark_keys_migrated, needs_key_migration, path_key, volume_present
 from .tags import clean_name
 
 EMB_DIM = 128
@@ -672,6 +672,11 @@ class FaceStore:
             unknown = self._db.execute("SELECT COUNT(*) FROM faces WHERE person IS NULL AND ignored = 0"
                                        ).fetchone()[0]
         return scanned, total, unknown
+
+    def copy_to(self, path: str):
+        """Copy of the database, for the backup."""
+        with self._lock:
+            copy_db(self._db, path)
 
     def close(self):
         with self._lock:

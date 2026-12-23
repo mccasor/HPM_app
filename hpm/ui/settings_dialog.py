@@ -1,0 +1,154 @@
+"""Settings window, in sections: general, updates, backup. Changes are saved at once."""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from ..core import backup
+from ..i18n import LANGUAGES, language, tr
+from .backup_service import BackupService
+from .widgets import ElidedLabel, segmented
+
+
+def _hint(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("hint")
+    label.setWordWrap(True)
+    return label
+
+
+class SettingsDialog(QDialog):
+    """After it closes, `language` is the one chosen and `restore` tells whether a restore was asked."""
+
+    GENERAL, UPDATES, BACKUP = range(3)
+
+    def __init__(self, settings: QSettings, backups: BackupService, section: int = GENERAL, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.backups = backups
+        self.restore = False
+        self.setWindowTitle(tr("Settings"))
+        self.setMinimumSize(560, 440)
+
+        self.sections = QButtonGroup(self)
+        self.pages = QStackedWidget()
+        for i, (name, page) in enumerate(((tr("General"), self._general()), (tr("Updates"), self._updates()),
+                                          (tr("Backup"), self._backup()))):
+            b = QToolButton()
+            b.setText(name)
+            b.setCheckable(True)
+            b.setObjectName("segment")
+            self.sections.addButton(b, i)
+            self.pages.addWidget(page)
+        self.sections.idClicked.connect(self.pages.setCurrentIndex)
+        self.sections.button(section).setChecked(True)
+        self.pages.setCurrentIndex(section)
+        self.sections.button(section).setFocus()
+
+        buttons = QDialogButtonBox()
+        buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 18, 24, 16)
+        lay.setSpacing(16)
+        lay.addWidget(segmented(self.sections.buttons()), 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(self.pages, 1)
+        lay.addWidget(buttons)
+
+    @property
+    def language(self) -> str:
+        return self.lang.currentData()
+
+    def _general(self) -> QWidget:
+        self.lang = QComboBox()
+        for code, name in LANGUAGES.items():
+            self.lang.addItem(name, code)
+        self.lang.setCurrentIndex(self.lang.findData(language()))
+        w = QWidget()
+        form = QFormLayout(w)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow(tr("Language"), self.lang)
+        form.addRow("", _hint(tr("If you change it, the window is reopened when you close the settings.")))
+        return w
+
+    def _updates(self) -> QWidget:
+        self.auto = QCheckBox(tr("Automatically check for updates"))
+        self.auto.setChecked(self.settings.value("updates/auto", True, type=bool))
+        self.auto.toggled.connect(lambda on: self.settings.setValue("updates/auto", on))
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.auto)
+        lay.addWidget(_hint(tr("At startup the app asks GitHub which version is the latest. No personal data is "
+                               "sent.")))
+        lay.addStretch(1)
+        return w
+
+    def _backup(self) -> QWidget:
+        self.folder = ElidedLabel()
+        self.choose_btn = QPushButton(tr("Choose folder…"))
+        self.choose_btn.clicked.connect(self._choose)
+        self.off_btn = QPushButton(tr("Turn off"))
+        self.off_btn.clicked.connect(lambda: self.backups.set_folder(""))
+        self.now_btn = QPushButton(tr("Back up now"))
+        self.now_btn.setObjectName("primary")
+        self.now_btn.clicked.connect(self.backups.run)
+        self.restore_btn = QPushButton(tr("Restore a backup…"))
+        self.restore_btn.clicked.connect(self._restore)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.problem = QLabel()
+        self.problem.setObjectName("warn")
+        self.problem.setWordWrap(True)
+
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(_hint(tr("Saves tags, Favorites, people, faces and settings in a single file. The photos are "
+                               "not included.")))
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr("Backup folder:")))
+        row.addWidget(self.folder, 1)
+        row.addWidget(self.choose_btn)
+        row.addWidget(self.off_btn)
+        lay.addLayout(row)
+        lay.addWidget(_hint(tr("One backup a week, made by itself while HPM is open; the last {n} are kept. A drive "
+                               "other than the computer's is best. The file contains names and face data: put it "
+                               "where only you can read it.", n=backup.KEEP)))
+        lay.addWidget(self.state)
+        lay.addWidget(self.problem)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        row.addWidget(self.now_btn)
+        row.addWidget(self.restore_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.backups.changed.connect(self._sync)
+        self._sync()
+        return w
+
+    def _sync(self):
+        folder, busy = self.backups.folder, self.backups.running()
+        self.folder.setText(folder or tr("none"))
+        self.off_btn.setVisible(bool(folder))
+        for b in (self.choose_btn, self.off_btn, self.restore_btn):
+            b.setEnabled(not busy)
+        self.now_btn.setEnabled(bool(folder) and not busy)
+        self.state.setText(self.backups.status_text())
+        self.problem.setText(tr("Backup failed: {error}", error=self.backups.error) if self.backups.error else "")
+        self.problem.setVisible(bool(self.backups.error))
+
+    def _choose(self):
+        d = QFileDialog.getExistingDirectory(self, tr("Backup folder"), self.backups.folder or os.path.expanduser("~"))
+        if d:
+            self.backups.set_folder(os.path.normpath(d))
+            self.backups.run()  # the first one at once: it shows that the folder works
+
+    def _restore(self):
+        self.restore = True
+        self.accept()

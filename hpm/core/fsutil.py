@@ -91,6 +91,16 @@ def backup_db(db, db_path: str):
         dst.close()
 
 
+def copy_db(db, dst_path: str):
+    """Consistent copy of an open database."""
+    import sqlite3
+    dst = sqlite3.connect(dst_path)
+    try:
+        db.backup(dst)
+    finally:
+        dst.close()
+
+
 def mark_keys_migrated(db):
     db.execute(f"PRAGMA user_version = {KEYS_VERSION}")
     db.commit()

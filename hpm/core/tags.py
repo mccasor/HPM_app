@@ -12,7 +12,7 @@ import threading
 from typing import Iterable
 
 from ..i18n import tr
-from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
+from .fsutil import backup_db, copy_db, mark_keys_migrated, needs_key_migration, path_key
 
 _SAMPLE = 64 * 1024
 # special tag: the heart on photos. This is the name saved in the database, whatever the language:
@@ -303,6 +303,11 @@ class TagStore:
                 if fp:
                     self._db.execute("UPDATE photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
             self._db.commit()
+
+    def copy_to(self, path: str):
+        """Copy of the database, for the backup."""
+        with self._lock:
+            copy_db(self._db, path)
 
     def close(self):
         with self._lock:

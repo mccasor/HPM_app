@@ -30,6 +30,7 @@ QScrollArea { border: none; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #1e1e1e; }
 QStatusBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.35); font-size: 11px; }
 QStatusBar::item { border: none; }
+#backupNotice { background: transparent; border: none; color: #ff9f0a; font-size: 11px; min-height: 0; padding: 0 8px; }
 #version { background: transparent; color: rgba(255, 255, 255, 0.55); font-size: 11px; padding-right: 6px; }
 QMenuBar { background: #1e1e1e; color: rgba(255, 255, 255, 0.88); }
 QMenuBar::item { background: transparent; padding: 4px 10px; border-radius: 6px; }

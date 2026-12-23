@@ -36,8 +36,13 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - If you move or rename photos outside HPM, the next time the library is opened their faces follow them, with the names already given. If you delete them, the faces stay until you press *Remove their faces…* in the notice that appears in People.
 - **Privacy**: everything happens on your computer. The OpenCV models (YuNet to find faces, SFace to recognize them) are bundled with the app and don't use the network. Faces and embeddings stay in a local database in the app data; *Delete face data…* deletes them all.
 
+**Backup**
+- In *File → Settings → Backup* choose a folder: once a week, while it is open, HPM saves tags, Favorites, people, faces and settings there in a single file (the photos are not included) and keeps the last 5. *Back up now* makes one at any time. If the folder can't be reached HPM says so and tries again every hour.
+- *Restore a backup…* also works on another computer: if the photos are in another folder you choose it, and tags and faces are linked to them again. A copy of the data being replaced is kept.
+- The file contains names and face data: keep it where only you can read it.
+
 **Language**
-- The app asks for the language, English or Italian, the first time it starts. You can change it at any time from *File → Language*: the window is reopened in the new language, with the same library, tags and settings.
+- The app asks for the language, English or Italian, the first time it starts. You can change it at any time from *File → Language* or from the settings: the window is reopened in the new language, with the same library, tags and settings.
 - A simple illustrated guide is available in Italian: [`docs/Guida semplice HPM.pdf`](docs/Guida%20semplice%20HPM.pdf).
 
 ## Development
@@ -59,7 +64,7 @@ Texts are written in English in the code, inside `tr("…")` (or `trn(n, "1 …"
   - The app runs on **macOS 12 Monterey or later** (`MIN_MACOS` in `hpm/__init__.py`). Dependency versions are pinned in `requirements.txt` and `tools/install_deps.py` downloads the packages compiled for that macOS: the build stops if a library needs a more recent macOS.
   - Python must be compiled for an old macOS too: Homebrew's isn't (the build stops). Use python.org or python-build-standalone (`cpython-3.12-*-apple-darwin-install_only`).
   - For the Intel dmg on an Apple Silicon Mac: create a venv with an x86_64 Python and run everything with `arch -x86_64` (e.g. `arch -x86_64 .venv-x86/bin/python tools/build.py`).
-- **Version**: when a git tag `vX.Y.Z` starts the build, it is that of the tag; otherwise it is the higher between the last tag and the one in `hpm/__init__.py`. At every start the app checks whether GitHub has a more recent release (it can be turned off in *Preferences*). If there is one, it offers to download it, verifies it against the SHA-256 declared by GitHub, puts it in place of the one in use when the app closes and opens it again (Windows and macOS). To publish a new version: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- **Version**: when a git tag `vX.Y.Z` starts the build, it is that of the tag; otherwise it is the higher between the last tag and the one in `hpm/__init__.py`. At every start the app checks whether GitHub has a more recent release (it can be turned off in *Settings*). If there is one, it offers to download it, verifies it against the SHA-256 declared by GitHub, puts it in place of the one in use when the app closes and opens it again (Windows and macOS). To publish a new version: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - **Both from GitHub**: the workflow `.github/workflows/build.yml` creates the exe and the dmgs (Apple Silicon and Intel). It starts from *Actions → Build → Run workflow*, or when you push a `v*` tag, in which case it attaches the files to the release. If a tag build can't finish because GitHub has no Mac available, *Actions → Publish built files* publishes the release with the files of earlier builds of the same commit.
 
 The app is not signed. The first time you start it:

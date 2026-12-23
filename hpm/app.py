@@ -10,18 +10,22 @@ import time
 from PySide6.QtCore import (QLibraryInfo, QLocale, QSettings, QSize, QStandardPaths, Qt, QTimer, QTranslator, QUrl,
                             Signal)
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel,
+                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from . import __version__
 from .i18n import LANGUAGES, language, set_language, tr
+from .core import backup
 from .core.fsutil import inside
+from .core.media import format_date
+from .ui.backup_service import BackupService
 from .ui.duplicates_page import DuplicatesPage
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
 from .ui.icons import duplicates_icon, library_icon, organize_icon, people_icon
+from .ui.settings_dialog import SettingsDialog
 from .ui.style import Style, style_sheet
 from .ui.tags_ui import Tags
 from .ui.tasks import Task
@@ -56,7 +60,7 @@ def shortcuts() -> list:
         (tr("Window"), [
             (f"{CMD}1  {CMD}2  {CMD}3  {CMD}4", tr("Library, Organize, People, Duplicates")),
             (f"{CMD}O", tr("Choose the library folder")),
-            (f"{CMD}," if MAC else "Ctrl+,", tr("Preferences")),
+            (f"{CMD}," if MAC else "Ctrl+,", tr("Settings")),
         ]),
     ]
 
@@ -151,6 +155,8 @@ class MainWindow(QMainWindow):
 
         # tags are user data: they don't go in the cache, which the system may empty
         data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        if os.path.isdir(data_dir):
+            backup.recover(data_dir)  # a restore interrupted halfway (e.g. power cut)
         self.tags = Tags(os.path.join(data_dir, "tags.sqlite"), self)
         self.faces = FaceService(data_dir, self.tags, self.settings, self)
         self.library = LibraryPage(cache_dir, self.settings, self.tags)
@@ -195,9 +201,19 @@ class MainWindow(QMainWindow):
         self.version_label = QLabel(f"v{__version__}")
         self.version_label.setObjectName("version")
         self.version_label.setToolTip(tr("{app}, version {version}", app=APP_NAME, version=__version__))
+        self.backups = BackupService(data_dir, self.settings, self.tags, self.faces, self)
+        self.backups.message.connect(self.statusBar().showMessage)
+        self.backups.changed.connect(self._sync_backup_notice)
+        self.backup_notice = QPushButton(tr("Backup failed"))
+        self.backup_notice.setObjectName("backupNotice")
+        self.backup_notice.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_notice.clicked.connect(lambda: self.show_settings(SettingsDialog.BACKUP))
+        self.backup_notice.hide()
+        self.statusBar().addPermanentWidget(self.backup_notice)
         self.statusBar().addPermanentWidget(self.version_label)
         self.update_task: Task | None = None
         self.install_task: Task | None = None  # download and preparation of an update
+        self.restore_task: Task | None = None
         self._build_menus()
 
         geo = self.settings.value("geometry")
@@ -214,6 +230,9 @@ class MainWindow(QMainWindow):
             timer.setSingleShot(True)
             timer.timeout.connect(lambda: self.check_updates(manual=False))
             timer.start(3000)
+        # checked again every hour: the backup drive may be connected later
+        QTimer(self, singleShot=True, interval=30_000, timeout=self.backups.run_if_due).start()
+        QTimer(self, interval=3600_000, timeout=self.backups.run_if_due).start()
 
     # --- menu --------------------------------------------------------------
     def _build_menus(self):
@@ -241,7 +260,7 @@ class MainWindow(QMainWindow):
             a.setChecked(code == language())
             a.setData(code)
             self.lang_actions.addAction(a)
-        action(file_m, tr("Preferences…"), self.show_preferences, QKeySequence.StandardKey.Preferences,
+        action(file_m, tr("Settings…"), lambda: self.show_settings(), QKeySequence.StandardKey.Preferences,
                QAction.MenuRole.PreferencesRole)
         file_m.addSeparator()
         action(file_m, tr("Exit"), self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
@@ -310,27 +329,110 @@ class MainWindow(QMainWindow):
         dlg.exec()
         dlg.deleteLater()
 
-    def show_preferences(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle(tr("Preferences"))
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(24, 20, 24, 16)
-        auto = QCheckBox(tr("Automatically check for updates"))
-        auto.setChecked(self.settings.value("updates/auto", True, type=bool))
-        note = QLabel(tr("At startup the app asks GitHub which version is the latest. No personal data is sent."))
-        note.setWordWrap(True)
-        note.setObjectName("hint")
-        lay.addWidget(auto)
-        lay.addWidget(note)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        lay.addSpacing(8)
-        lay.addWidget(buttons)
-        dlg.setMinimumWidth(420)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.settings.setValue("updates/auto", auto.isChecked())
+    def show_settings(self, section: int = SettingsDialog.GENERAL):
+        dlg = SettingsDialog(self.settings, self.backups, section, self)
+        dlg.exec()
+        lang, restore = dlg.language, dlg.restore
         dlg.deleteLater()
+        if restore:
+            self.choose_restore()
+        elif lang != language():
+            self.change_language(lang)
+
+    # --- backup --------------------------------------------------------------
+    def _sync_backup_notice(self):
+        self.backup_notice.setVisible(bool(self.backups.error))
+        self.backup_notice.setToolTip(self.backups.error)
+
+    def choose_restore(self):
+        """Asks which backup to restore, where its photos are now and for confirmation."""
+        path, _ = QFileDialog.getOpenFileName(self, tr("Choose the backup to restore"), self.backups.folder,
+                                              tr("HPM backups") + f" (*{backup.SUFFIX})")
+        if not path:
+            return
+        try:
+            info = backup.read_info(path)
+        except backup.BackupError as e:
+            QMessageBox.warning(self, tr("Restore a backup"), str(e))
+            return
+        root = info.library_root
+        if root and not os.path.isdir(root):
+            root = self._ask_library(root)
+            if not root:
+                return
+        box = QMessageBox(QMessageBox.Icon.Warning, tr("Restore a backup"),
+                          tr("Restore the backup of {date}?", date=format_date(info.created)), parent=self)
+        box.setInformativeText(tr(
+            "It contains {tagged} photos with tags and {persons} people. Tags, people, faces and settings in use "
+            "now are replaced. The photos are not touched.\n\nA copy of the current data is kept in:\n{folder}",
+            tagged=info.tagged, persons=info.persons,
+            folder=os.path.join(self.backups.data_dir, backup.SAFETY_DIR)))
+        ok = box.addButton(tr("Restore"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is ok:
+            self.restore_backup(info, root)
+
+    def _ask_library(self, root: str) -> str:
+        """The library of the backup isn't there: moved, on another computer or on a disconnected drive."""
+        box = QMessageBox(QMessageBox.Icon.Question, tr("Restore a backup"),
+                          tr("The photos of this backup were in a folder that can't be reached:\n{folder}",
+                             folder=root), parent=self)
+        box.setInformativeText(tr("If they are somewhere else now, choose their folder: tags and faces are linked "
+                                  "to the photos again. If the drive is only disconnected, keep the same folder."))
+        choose = box.addButton(tr("Choose folder…"), QMessageBox.ButtonRole.AcceptRole)
+        keep = box.addButton(tr("Keep the same"), QMessageBox.ButtonRole.ActionRole)
+        cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(choose)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is keep:
+            return root
+        if box.clickedButton() is not choose:
+            return ""
+        d = QFileDialog.getExistingDirectory(self, tr("Folder with the photos of the backup"), self.library.root)
+        return os.path.normpath(d) if d else ""
+
+    def restore_backup(self, info: backup.Info, root: str):
+        dlg = QProgressDialog(tr("Preparing the backup…"), "", 0, 0, self)
+        dlg.setWindowTitle(tr("Restore a backup"))
+        dlg.setCancelButton(None)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+
+        def failed(msg):
+            dlg.close()
+            QMessageBox.critical(self, tr("Restore a backup"),
+                                 tr("The backup was not restored: nothing has changed.\n\n{error}", error=msg))
+
+        def ready(settings):
+            dlg.close()
+            self._finish_restore(settings)
+
+        self.restore_task = Task(lambda task: self.backups.prepare_restore(info, root))
+        self.restore_task.finished.connect(ready)
+        self.restore_task.failed.connect(failed)
+        self.restore_task.start()
+        dlg.show()
+
+    def _finish_restore(self, settings: dict):
+        """The databases can be replaced only when closed: the window closes and a new one opens."""
+        QApplication.setQuitOnLastWindowClosed(False)
+        if not self.close():  # a task is running and the user wants it to go on
+            QApplication.setQuitOnLastWindowClosed(True)
+            backup.discard(self.backups.data_dir)
+            return
+        try:
+            backup.apply(self.backups.data_dir)
+        except OSError as e:
+            QMessageBox.critical(None, tr("Restore a backup"),
+                                 tr("The backup was not restored: nothing has changed.\n\n{error}", error=e))
+        else:
+            for k, v in settings.items():
+                self.settings.setValue(k, v)
+        self.language_changed.emit(language())
 
     # --- updates -------------------------------------------------------------
     def check_updates(self, manual: bool):
@@ -538,8 +640,8 @@ class MainWindow(QMainWindow):
                 e.ignore()   # the window stays open and the task goes on
                 return
         # stop everything and wait for the threads to finish before closing the databases
-        tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task, self.update_task,
-                                  self.install_task) if t]
+        tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task,
+                              self.update_task, self.install_task, self.backups.task, self.restore_task) if t]
         for t in tasks:
             t.blockSignals(True)   # no summaries or dialogs from an interrupted task
             t.cancel()
