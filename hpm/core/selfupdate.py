@@ -1,11 +1,11 @@
-"""Installazione di un aggiornamento scaricato (macOS).
+"""Installing a downloaded update (macOS).
 
-1. `stage`: monta il .dmg in sola lettura, copia la nuova app in una cartella nascosta accanto a
-   quella in uso (stesso disco, così la sostituzione è una rinomina) e smonta il .dmg.
-2. `apply_on_exit`: avvia uno script che aspetta la chiusura dell'app, mette la nuova al posto
-   della vecchia (rimettendo la vecchia se qualcosa va storto) e, se richiesto, la riapre.
+1. `stage`: mounts the .dmg read-only, copies the new app to a hidden folder next to the one in use
+   (same drive, so the replacement is a rename) and unmounts the .dmg.
+2. `apply_on_exit`: starts a script that waits for the app to close, puts the new one in place of the
+   old one (putting the old one back if something goes wrong) and, if asked, opens it again.
 
-Etichette, volti e impostazioni stanno fuori dall'app e non vengono toccati."""
+Tags, faces and settings live outside the app and are not touched."""
 
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ import subprocess
 import sys
 import tempfile
 
+from ..i18n import tr
+
 _SCRIPT = """#!/bin/sh
-# Aggiornamento di Home Photo Manager: aspetta che l'app si chiuda, la sostituisce, la riapre.
+# Home Photo Manager update: waits for the app to close, replaces it, opens it again.
 pid="$1"; old="$2"; new="$3"; backup="$4"; relaunch="$5"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
 if mv "$old" "$backup"; then
@@ -39,7 +41,7 @@ class UpdateError(Exception):
 
 
 def current_bundle() -> str | None:
-    """Il pacchetto .app in uso, solo per l'app impacchettata su macOS."""
+    """The .app bundle in use, only for the packaged app on macOS."""
     if sys.platform != "darwin" or not getattr(sys, "frozen", False):
         return None
     path = os.path.realpath(sys.executable)
@@ -51,7 +53,7 @@ def current_bundle() -> str | None:
 
 
 def can_replace(bundle: str) -> bool:
-    """Si può sostituire l'app senza password di amministratore?"""
+    """Can the app be replaced without the administrator password?"""
     parent = os.path.dirname(bundle)
     return (
         os.access(parent, os.W_OK)
@@ -72,7 +74,7 @@ def staging_dir(bundle: str) -> str:
 
 
 def stage(dmg: str, bundle: str, version: str) -> str:
-    """Copia la nuova app dal .dmg accanto a `bundle`. Restituisce il percorso della copia."""
+    """Copies the new app from the .dmg next to `bundle`. Returns the path of the copy."""
     mount = tempfile.mkdtemp(prefix="hpm-update-")
     try:
         r = subprocess.run(
@@ -92,19 +94,19 @@ def stage(dmg: str, bundle: str, version: str) -> str:
         )
         if r.returncode != 0:
             raise UpdateError(
-                f"impossibile aprire il file scaricato: {r.stderr.strip() or r.returncode}"
+                tr("the downloaded file can't be opened: {error}", error=r.stderr.strip() or r.returncode)
             )
         try:
             apps = glob.glob(os.path.join(mount, "*.app"))
             if len(apps) != 1:
-                raise UpdateError("il file scaricato non contiene l'app")
+                raise UpdateError(tr("the downloaded file doesn't contain the app"))
             info, mine = bundle_info(apps[0]), bundle_info(bundle)
             if info.get("CFBundleIdentifier") != mine.get("CFBundleIdentifier"):
-                raise UpdateError("il file scaricato contiene un'altra app")
+                raise UpdateError(tr("the downloaded file contains another app"))
             if info.get("CFBundleShortVersionString") != version:
                 raise UpdateError(
-                    f"il file scaricato contiene la versione "
-                    f"{info.get('CFBundleShortVersionString')} invece della {version}"
+                    tr("the downloaded file contains version {found} instead of {version}",
+                       found=info.get('CFBundleShortVersionString'), version=version)
                 )
             stage_dir = staging_dir(bundle)
             shutil.rmtree(stage_dir, ignore_errors=True)
@@ -116,7 +118,7 @@ def stage(dmg: str, bundle: str, version: str) -> str:
             if r.returncode != 0:
                 shutil.rmtree(stage_dir, ignore_errors=True)
                 raise UpdateError(
-                    f"copia della nuova versione non riuscita: {r.stderr.strip()}"
+                    tr("copying the new version failed: {error}", error=r.stderr.strip())
                 )
             return staged
         finally:
@@ -139,7 +141,7 @@ def stage(dmg: str, bundle: str, version: str) -> str:
 def apply_on_exit(
     bundle: str, staged: str, relaunch: bool, pid: int | None = None
 ) -> subprocess.Popen:
-    """Avvia lo script che sostituisce `bundle` con `staged` quando il processo `pid` è chiuso."""
+    """Starts the script that replaces `bundle` with `staged` when the process `pid` has ended."""
     fd, script = tempfile.mkstemp(prefix="hpm-update-", suffix=".sh")
     with os.fdopen(fd, "w") as f:
         f.write(_SCRIPT)
@@ -162,5 +164,5 @@ def apply_on_exit(
 
 
 def discard(bundle: str):
-    """Elimina una nuova versione preparata e non installata."""
+    """Deletes a new version that was prepared and not installed."""
     shutil.rmtree(staging_dir(bundle), ignore_errors=True)

@@ -2,11 +2,11 @@ import os
 
 from PySide6.QtWidgets import QProxyStyle, QStyle
 
-SPACING = 8   # tra controlli vicini; tra gruppi si aggiunge addSpacing(SPACING), cioe' 16px
+SPACING = 8   # between nearby controls; between groups addSpacing(SPACING) is added, i.e. 16px
 
 
 class Style(QProxyStyle):
-    """Fusion con la spaziatura dei layout uguale ovunque (Fusion di suo usa 6px)."""
+    """Fusion with the same layout spacing everywhere (Fusion uses 6px by itself)."""
 
     def __init__(self):
         super().__init__("Fusion")
@@ -17,13 +17,13 @@ class Style(QProxyStyle):
         return super().pixelMetric(metric, option, widget)
 
 STYLE_TEMPLATE = """
-/* Stile macOS (modo scuro). Un solo sistema per tutta l'app:
-   colori di sistema Apple: accento #0a84ff, rosso #ff453a, verde #30d158, giallo #ffd60a
-   testo 88% / secondario 55% / terziario 35%; superfici = bianco trasparente su #1e1e1e
-   bottoni, segmenti e tendine a capsula: 28px (compatti 24px); bottoni solo icona 28x28
-   campi di testo raggio 8; card raggio 12; scelte grandi nei dialoghi 40px raggio 10
-   8px tra controlli vicini, 16px tra gruppi, 16px dentro le card.
-   min-height e' l'altezza del contenuto: + 2px di bordo. */
+/* macOS style (dark mode). A single system for the whole app:
+   Apple system colors: accent #0a84ff, red #ff453a, green #30d158, yellow #ffd60a
+   text 88% / secondary 55% / tertiary 35%; surfaces = transparent white on #1e1e1e
+   buttons, segments and drop-downs as capsules: 28px (compact 24px); icon-only buttons 28x28
+   text fields radius 8; cards radius 12; large choices in dialogs 40px radius 10
+   8px between nearby controls, 16px between groups, 16px inside cards.
+   min-height is the height of the content: + 2px of border. */
 * { font-size: 13px; color: rgba(255, 255, 255, 0.88); }
 QMainWindow, QDialog, QWidget { background: #1e1e1e; }
 QScrollArea { border: none; }
@@ -226,11 +226,11 @@ QPushButton#choice:hover { background: rgba(10, 132, 255, 0.22); }
 
 
 def style_sheet(assets_dir: str) -> str:
-    """Foglio di stile con le immagini generate (spunta delle caselle) salvate in `assets_dir`."""
+    """Style sheet with the generated images (checkbox check mark) saved in `assets_dir`."""
     from .icons import check_image, chevron_image
     return (STYLE_TEMPLATE.replace("%CHECK%", check_image(os.path.join(assets_dir, "check.png")))
             .replace("%CHEVRON%", chevron_image(os.path.join(assets_dir, "chevron.png"))))
 
 
-# senza immagini generate (es. nei test): la casella spuntata resta un quadrato blu pieno
+# without generated images (e.g. in tests): a ticked checkbox stays a solid blue square
 STYLE = STYLE_TEMPLATE.replace("image: url(%CHECK%); ", "").replace(" image: url(%CHEVRON%);", "")

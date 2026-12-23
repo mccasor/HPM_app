@@ -1,11 +1,11 @@
-"""Installa le dipendenze nel Python in uso (di solito il venv).
+"""Installs the dependencies in the Python in use (usually the venv).
 
-Uso:  python tools/install_deps.py [requirements-dev.txt]
+Usage:  python tools/install_deps.py [requirements-dev.txt]
 
-Su macOS pip sceglierebbe i pacchetti compilati per la versione di macOS del computer che fa la
-build: l'app poi non partirebbe sui Mac più vecchi. Qui invece i pacchetti vengono scaricati
-per MIN_MACOS (hpm/__init__.py) e l'architettura del Python in uso, poi installati da lì.
-Su Windows e Linux è un normale `pip install -r`.
+On macOS pip would choose the packages compiled for the macOS version of the computer doing the
+build: the app would then not start on older Macs. Here instead the packages are downloaded for
+MIN_MACOS (hpm/__init__.py) and the architecture of the Python in use, then installed from there.
+On Windows and Linux it's a plain `pip install -r`.
 """
 
 import os
@@ -29,7 +29,7 @@ def main() -> int:
     if sys.platform != "darwin":
         pip("install", "-r", req)
         return 0
-    arch = platform.machine()  # arm64, oppure x86_64 (anche sotto Rosetta)
+    arch = platform.machine()  # arm64, or x86_64 (under Rosetta too)
     plat = f"macosx_{MIN_MACOS.replace('.', '_')}_{arch}"
     wheels = os.path.join(ROOT, "build", "wheels", plat)
     pyver = f"{sys.version_info.major}{sys.version_info.minor}"

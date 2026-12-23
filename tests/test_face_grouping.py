@@ -1,4 +1,4 @@
-"""Raggruppamento dei volti: niente gruppi «a catena» e associazione automatica prudente."""
+"""Grouping faces: no “chained” groups, and careful automatic linking."""
 
 import numpy as np
 import pytest
@@ -8,7 +8,7 @@ from hpm.core.faces import Detection, FaceStore, similarity_groups
 
 
 def arc(*degrees):
-    """Impronte su un piano: la somiglianza tra due è il coseno dell'angolo tra loro."""
+    """Embeddings on a plane: the similarity of two is the cosine of the angle between them."""
     e = np.zeros((len(degrees), faces.EMB_DIM), np.float32)
     e[:, 0], e[:, 1] = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
     return e
@@ -27,7 +27,7 @@ def add(store, tmp_path, name, embs):
 
 
 def test_chain_is_not_one_group():
-    embs = arc(*range(0, 181, 20))  # ognuno somiglia al vicino, gli estremi sono opposti
+    embs = arc(*range(0, 181, 20))  # each one is similar to its neighbor, the ends are opposite
     groups = similarity_groups(embs, 0.45)
     assert len(groups) > 1 and sorted(i for g in groups for i in g) == list(range(len(embs)))
     for g in groups:
@@ -47,9 +47,9 @@ def test_faces_of_one_photo_stay_apart(store, tmp_path):
 
 def test_one_wrong_face_does_not_attract_others(store, tmp_path):
     p = store.create_person("Chiara")
-    for i, deg in enumerate((0, 2, 4, 6, 90)):  # l'ultimo è un errore
+    for i, deg in enumerate((0, 2, 4, 6, 90)):  # the last one is a mistake
         store.assign(add(store, tmp_path, f"{i}.jpg", arc(deg)), p.id)
-    new = add(store, tmp_path, "nuova.jpg", arc(95))
+    new = add(store, tmp_path, "new.jpg", arc(95))
     assert store.auto_assign(new, 0.45) == []
     assert store.auto_assign(add(store, tmp_path, "vera.jpg", arc(3)), 0.45)
 
@@ -58,11 +58,11 @@ def test_person_once_per_photo(store, tmp_path):
     p = store.create_person("Chiara")
     store.assign(add(store, tmp_path, "a.jpg", arc(0)), p.id)
     new = add(store, tmp_path, "b.jpg", arc(20, 5))
-    assert store.auto_assign(new, 0.45) == [(new[1], p.id)]  # il più somigliante
-    assert store.auto_assign([new[0]], 0.45) == []  # anche in un secondo momento
+    assert store.auto_assign(new, 0.45) == [(new[1], p.id)]  # the most similar
+    assert store.auto_assign([new[0]], 0.45) == []  # at a later time too
 
 
-@pytest.mark.parametrize("old,name", [(0.45, "Rigorosa"), (0.38, "Normale"), (0.32, "Permissiva")])
+@pytest.mark.parametrize("old,name", [(0.45, "strict"), (0.38, "normal"), (0.32, "loose")])
 def test_saved_choice_is_kept(qapp, tmp_path, old, name):
     from PySide6.QtCore import QSettings
     from hpm.ui.people_page import FaceService

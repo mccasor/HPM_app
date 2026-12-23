@@ -1,5 +1,5 @@
-"""Aggiornamento dall'app: lettura della release, scelta del file, download verificato e
-sostituzione dell'app (con un finto .app dentro un vero .dmg)."""
+"""Updating from the app: reading the release, choosing the file, verified download and
+replacing the app (with a fake .app inside a real .dmg)."""
 
 import hashlib
 import http.server
@@ -22,7 +22,7 @@ def _release_json(digest="sha256:" + "ab" * 32):
     return {
         "tag_name": "v1.2.0",
         "html_url": "https://github.com/x/y/releases/tag/v1.2.0",
-        "body": "Novità",
+        "body": "What's new",
         "assets": [
             {
                 "name": DMG,
@@ -48,10 +48,10 @@ def _release_json(digest="sha256:" + "ab" * 32):
 
 def test_parse_release_and_pick_asset():
     rel = updates.parse_release(_release_json())
-    assert rel.version == "1.2.0" and rel.notes == "Novità" and len(rel.assets) == 3
+    assert rel.version == "1.2.0" and rel.notes == "What's new" and len(rel.assets) == 3
     assert updates.asset_for(rel, "darwin", "arm64").name == DMG
     assert updates.asset_for(rel, "darwin", "x86_64").url == "https://e/b.dmg"
-    assert updates.asset_for(rel, "win32") is None  # senza impronta non si installa
+    assert updates.asset_for(rel, "win32") is None  # without a digest it isn't installed
     assert updates.asset_for(rel, "linux") is None
 
 
@@ -100,8 +100,8 @@ def test_download_verifies_checksum(server, tmp_path):
         updates.download(
             _asset(root, base, digest="00" * 32), str(tmp_path / "bad"), "1.0.0"
         )
-    assert os.listdir(tmp_path / "bad") == []  # niente file a metà
-    with pytest.raises(ValueError, match="incompleto"):
+    assert os.listdir(tmp_path / "bad") == []  # no half-written files
+    with pytest.raises(ValueError, match="incomplete"):
         updates.download(_asset(root, base, size=5), str(tmp_path / "short"), "1.0.0")
     with pytest.raises(updates.Cancelled):
         updates.download(
@@ -110,10 +110,10 @@ def test_download_verifies_checksum(server, tmp_path):
     assert os.listdir(tmp_path / "stop") == []
 
 
-# --- sostituzione dell'app (macOS) ---------------------------------------------------------------
+# --- replacing the app (macOS) -------------------------------------------------------------------
 mac_only = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("hdiutil"),
-    reason="serve macOS con hdiutil",
+    reason="needs macOS with hdiutil",
 )
 
 
@@ -130,7 +130,7 @@ def _fake_app(folder, version, marker, ident="it.homephotomanager.hpm"):
 
 def _fake_dmg(tmp_path, version, ident="it.homephotomanager.hpm"):
     src = tmp_path / f"dmgsrc-{version}-{ident}"
-    _fake_app(src, version, f"nuova {version}", ident)
+    _fake_app(src, version, f"new {version}", ident)
     dmg = tmp_path / f"new-{version}-{ident}.dmg"
     subprocess.run(
         [
@@ -153,34 +153,34 @@ def _fake_dmg(tmp_path, version, ident="it.homephotomanager.hpm"):
 @mac_only
 def test_stage_and_replace_after_exit(tmp_path):
     apps = tmp_path / "Applications"
-    bundle = _fake_app(apps, "1.0.0", "vecchia")
+    bundle = _fake_app(apps, "1.0.0", "old")
     staged = selfupdate.stage(_fake_dmg(tmp_path, "1.2.0"), str(bundle), "1.2.0")
     assert os.path.dirname(os.path.dirname(staged)) == str(
         apps
-    )  # stesso disco: basta rinominare
-    assert (bundle / "Contents" / "MacOS" / "marker").read_text() == "vecchia"
-    running = subprocess.Popen(["sleep", "1"])  # l'app "in uso"
+    )  # same drive: renaming is enough
+    assert (bundle / "Contents" / "MacOS" / "marker").read_text() == "old"
+    running = subprocess.Popen(["sleep", "1"])  # the app “in use”
     helper = selfupdate.apply_on_exit(
         str(bundle), staged, relaunch=False, pid=running.pid
     )
     time.sleep(0.3)
     assert (
         bundle / "Contents" / "MacOS" / "marker"
-    ).read_text() == "vecchia"  # aspetta la chiusura
+    ).read_text() == "old"  # waits for the app to close
     running.wait()
     helper.wait(timeout=20)
-    assert (bundle / "Contents" / "MacOS" / "marker").read_text() == "nuova 1.2.0"
+    assert (bundle / "Contents" / "MacOS" / "marker").read_text() == "new 1.2.0"
     assert sorted(os.listdir(apps)) == [
         "Home Photo Manager.app"
-    ]  # niente copie lasciate in giro
+    ]  # no copies left around
 
 
 @mac_only
 def test_stage_refuses_wrong_version_or_app(tmp_path):
-    bundle = _fake_app(tmp_path / "Applications", "1.0.0", "vecchia")
+    bundle = _fake_app(tmp_path / "Applications", "1.0.0", "old")
     with pytest.raises(selfupdate.UpdateError, match="versione"):
         selfupdate.stage(_fake_dmg(tmp_path, "1.1.0"), str(bundle), "1.2.0")
-    with pytest.raises(selfupdate.UpdateError, match="un'altra app"):
+    with pytest.raises(selfupdate.UpdateError, match="another app"):
         selfupdate.stage(
             _fake_dmg(tmp_path, "1.2.0", "com.esempio.altra"), str(bundle), "1.2.0"
         )

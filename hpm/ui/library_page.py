@@ -1,4 +1,4 @@
-"""Pagina Libreria: modalità Cartelle, Raccolta e Per data."""
+"""Library page: Folders, All photos, By date and Tags modes."""
 from __future__ import annotations
 
 import os
@@ -11,11 +11,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ..i18n import tr, trn
 from ..core.fsutil import inside, move_to_trash
 from ..core import thumbs
 from ..core.library import DateCache, Entry, changes_since, group_by_month, scan_library
-from ..core.media import MONTH_NAMES
-from ..core.tags import FAVORITE, clean_name
+from ..core.media import month_name
+from ..core.tags import FAVORITE, tag_label, typed_name
 from ..core.private import is_private, make_private, make_public, private_dir
 from .grid import FolderItem, MediaGrid
 from .icons import heart_icon, large_photo_icon, people_icon, small_photo_icon, tag_icon
@@ -23,15 +24,16 @@ from .tags_ui import TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, file_events, open_with_default_app, reveal_in_file_manager
-from .widgets import ElidedLabel, run_modal, segmented
+from .widgets import ElidedLabel, photo_count, run_modal, segmented
 
 
-# il tasto per il cestino come lo chiama la tastiera: «delete» (⌫) sui Mac, Canc altrove
-DEL_KEY = "⌘⌫" if sys.platform == "darwin" else "Canc"
+def del_key() -> str:
+    """The key for the trash as the keyboard calls it: “delete” (⌫) on Macs, Del elsewhere."""
+    return "⌘⌫" if sys.platform == "darwin" else tr("Del")
 
 
 def trash_icon(px: int = 36) -> QIcon:
-    """Icona del cestino disegnata a linee: chiara se attiva, spenta se non c'è selezione."""
+    """Trash icon drawn with lines: light if active, dim if nothing is selected."""
     icon = QIcon()
     for mode, color in ((QIcon.Mode.Normal, "#e8e8ec"), (QIcon.Mode.Active, "#ffffff"),
                         (QIcon.Mode.Disabled, "#4a4d55")):
@@ -43,9 +45,9 @@ def trash_icon(px: int = 36) -> QIcon:
         pen = QPen(QColor(color), 1.9 * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                    Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
-        p.drawLine(QPointF(4 * u, 6.5 * u), QPointF(20 * u, 6.5 * u))            # bordo
-        p.drawRoundedRect(QRectF(9.5 * u, 3 * u, 5 * u, 3.5 * u), u, u)            # maniglia
-        p.drawRoundedRect(QRectF(6 * u, 6.5 * u, 12 * u, 14.5 * u), 2 * u, 2 * u)  # contenitore
+        p.drawLine(QPointF(4 * u, 6.5 * u), QPointF(20 * u, 6.5 * u))            # rim
+        p.drawRoundedRect(QRectF(9.5 * u, 3 * u, 5 * u, 3.5 * u), u, u)            # handle
+        p.drawRoundedRect(QRectF(6 * u, 6.5 * u, 12 * u, 14.5 * u), 2 * u, 2 * u)  # bin
         for x in (10, 14):
             p.drawLine(QPointF(x * u, 10.5 * u), QPointF(x * u, 17 * u))
         p.end()
@@ -54,7 +56,7 @@ def trash_icon(px: int = 36) -> QIcon:
 
 
 class FolderIndex:
-    """Conteggi e copertine delle cartelle calcolati dall'indice (niente accessi al disco)."""
+    """Counts and covers of the folders computed from the index (no disk access)."""
 
     def __init__(self, root: str, entries: list[Entry]):
         self.root = os.path.normpath(root)
@@ -63,7 +65,7 @@ class FolderIndex:
         self.cover: dict[str, Entry] = {}
         self.children: dict[str, set[str]] = {}
         self.files: dict[str, list[Entry]] = {}
-        for e in entries:  # già ordinate dalla più recente
+        for e in entries:  # already sorted, most recent first
             folder = os.path.normpath(e.folder)
             self.files.setdefault(folder, []).append(e)
             hidden = is_private(e.path, self.root)
@@ -71,11 +73,11 @@ class FolderIndex:
             while True:
                 self.count[cur] = self.count.get(cur, 0) + 1
                 old = self.cover.get(cur)
-                if old is None or (old.is_video and not e.is_video):  # meglio una foto come copertina
+                if old is None or (old.is_video and not e.is_video):  # a photo makes a better cover
                     self.cover[cur] = e
                 if cur == self.root or len(cur) <= len(self.root):
                     break
-                if hidden and cur == self.private:  # «private» si vede solo come cartella, chiusa
+                if hidden and cur == self.private:  # “private” is only visible as a folder, closed
                     self.children.setdefault(self.root, set()).add(cur)
                     break
                 parent = os.path.dirname(cur)
@@ -128,26 +130,34 @@ class Breadcrumb(QWidget):
 
 
 def changes_text(new: list[str], missing: list[str]) -> str:
-    """Es. «12 nuovi, 3 mancanti» (solo quello che c'è)."""
+    """E.g. “12 new, 3 missing” (only what there is)."""
     parts = []
     if new:
-        parts.append(f"{len(new)} {'nuovo' if len(new) == 1 else 'nuovi'}")
+        parts.append(trn(len(new), "1 new", "{n} new"))
     if missing:
-        parts.append(f"{len(missing)} {'mancante' if len(missing) == 1 else 'mancanti'}")
+        parts.append(trn(len(missing), "1 missing", "{n} missing"))
     return ", ".join(parts)
 
 
+def move_errors(failed: list[tuple[str, str]]) -> str:
+    lines = [trn(len(failed), "1 file could not be moved:", "{n} files could not be moved:")]
+    lines += [f"• {os.path.basename(p)}: {err}" for p, err in failed[:10]]
+    if len(failed) > 10:
+        lines.append(tr("… and {n} more", n=len(failed) - 10))
+    return "\n".join(lines)
+
+
 class ChangesDialog(QDialog):
-    """Elenco dei file nuovi e mancanti dall'ultima apertura della libreria."""
+    """List of the files that are new or missing since the library was last opened."""
 
     def __init__(self, root: str, new: list[str], missing: list[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("File nuovi e mancanti")
+        self.setWindowTitle(tr("New and missing files"))
         self.resize(640, 480)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setUniformRowHeights(True)
-        for title, paths in (("Nuovi", new), ("Mancanti", missing)):
+        for title, paths in ((tr("New"), new), (tr("Missing"), missing)):
             if not paths:
                 continue
             top = QTreeWidgetItem([f"{title}   ({len(paths)})"])
@@ -158,51 +168,51 @@ class ChangesDialog(QDialog):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.addWidget(self.tree, 1)
         if missing:
-            note = QLabel("I file mancanti sono stati spostati, rinominati o eliminati fuori da HPM. "
-                          "Se sono ancora nella libreria, etichette e volti li hanno seguiti. I volti di "
-                          "quelli eliminati restano salvati: puoi toglierli da Persone.")
+            note = QLabel(tr("The missing files were moved, renamed or deleted outside HPM. If they are still in "
+                             "the library, their tags and faces have followed them. The faces of the deleted "
+                             "ones are kept: you can remove them from People."))
             note.setObjectName("hint")
             note.setWordWrap(True)
             lay.addWidget(note)
         buttons = QDialogButtonBox()
-        buttons.addButton("Chiudi", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
 
 
 class LibraryPage(QWidget):
     status = Signal(str)
-    deleted = Signal(list)  # file spostati nel cestino
-    moved = Signal(list)    # [(da, a)]: file spostati dentro o fuori da «private»
-    analyze_requested = Signal(list)  # foto nuove in cui cercare i volti
+    deleted = Signal(list)  # files moved to the trash
+    moved = Signal(list)    # [(from, to)]: files moved into or out of “private”
+    analyze_requested = Signal(list)  # new photos in which to look for faces
 
     def __init__(self, cache_dir: str, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.tags = tags
-        self.faces = None  # FaceService, impostato dalla finestra principale
+        self.faces = None  # FaceService, set by the main window
         self.provider = ThumbnailProvider(os.path.join(cache_dir, "thumbs"), self)
         self.dates = DateCache(os.path.join(cache_dir, "dates.sqlite"))
         self.root = ""
-        self.entries: list[Entry] = []  # tutte, private comprese (servono alla vista Cartelle)
-        self.public: list[Entry] = []   # senza le private: Raccolta, Per data, Etichette, Persone
+        self.entries: list[Entry] = []  # all of them, private included (needed by the Folders view)
+        self.public: list[Entry] = []   # without the private ones: All photos, By date, Tags, People
         self.index: FolderIndex | None = None
         self.folder = ""
-        self.unreachable = ""  # cartella che non si è potuta aprire (es. disco scollegato): «Aggiorna» riprova
-        self.changes: tuple[list[str], list[str]] = ([], [])  # file nuovi e mancanti dall'ultima apertura
-        self._quiet = False    # la prossima lettura non segnala i file cambiati (li ha spostati HPM)
+        self.unreachable = ""  # folder that couldn't be opened (e.g. disconnected drive): “Refresh” tries again
+        self.changes: tuple[list[str], list[str]] = ([], [])  # files new and missing since the last opening
+        self._quiet = False    # the next read doesn't report changed files (HPM moved them)
         self.task: Task | None = None
 
-        # barra superiore
-        self.root_label = ElidedLabel("Nessuna cartella scelta")
+        # top bar
+        self.root_label = ElidedLabel(tr("No folder chosen"))
         self.root_label.setObjectName("rootLabel")
-        choose = QPushButton("Scegli cartella…")
+        choose = QPushButton(tr("Choose folder…"))
         choose.setObjectName("primary")
         choose.clicked.connect(self.choose_root)
-        self.refresh_btn = QPushButton("Aggiorna")
+        self.refresh_btn = QPushButton(tr("Refresh"))
         self.refresh_btn.clicked.connect(lambda: self.refresh())
         self.mode_group = QButtonGroup(self)
-        for i, name in enumerate(("Cartelle", "Raccolta", "Per data", "Etichette")):
+        for i, name in enumerate((tr("Folders"), tr("All photos"), tr("By date"), tr("Tags"))):
             b = QToolButton()
             b.setText(name)
             b.setCheckable(True)
@@ -214,14 +224,14 @@ class LibraryPage(QWidget):
         self.zoom.setRange(90, 400)
         self.zoom.setValue(int(settings.value("thumb_size", 180)))
         self.zoom.setFixedWidth(130)
-        self.zoom.setToolTip("Dimensione delle miniature")
+        self.zoom.setToolTip(tr("Thumbnail size"))
         self.zoom.valueChanged.connect(self._on_zoom)
         self.trash_btn = QToolButton()
         self.trash_btn.setObjectName("trashBtn")
         self.trash_btn.setIcon(trash_icon())
         self.trash_btn.setIconSize(QSize(16, 16))
         self.trash_btn.setFixedSize(28, 28)
-        self.trash_btn.setToolTip(f"Sposta nel cestino le foto selezionate ({DEL_KEY})")
+        self.trash_btn.setToolTip(tr("Move the selected photos to the trash ({key})", key=del_key()))
         self.trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.trash_btn.setEnabled(False)
         self.trash_btn.clicked.connect(lambda: self.delete_selected())
@@ -232,7 +242,7 @@ class LibraryPage(QWidget):
 
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 12, 16, 8)
-        bar.setSpacing(8)   # dentro un layout a spaziatura 0 la erediterebbe
+        bar.setSpacing(8)   # inside a layout with spacing 0 it would inherit it
         bar.addWidget(choose)
         bar.addWidget(self.refresh_btn)
         bar.addSpacing(8)
@@ -241,13 +251,13 @@ class LibraryPage(QWidget):
         bar.addSpacing(8)
         self.view_count = QLabel()
         self.view_count.setObjectName("viewCount")
-        self.view_count.setToolTip("Elementi nella vista corrente")
+        self.view_count.setToolTip(tr("Items in the current view"))
         bar.addWidget(self.view_count)
         bar.addSpacing(8)
         bar.addWidget(modes)
         bar.addSpacing(8)
-        for icon, tip, pos in ((small_photo_icon(), "Miniature più piccole", 0),
-                               (large_photo_icon(), "Miniature più grandi", 1)):
+        for icon, tip, pos in ((small_photo_icon(), tr("Smaller thumbnails"), 0),
+                               (large_photo_icon(), tr("Larger thumbnails"), 1)):
             lbl = QLabel()
             lbl.setPixmap(icon.pixmap(QSize(18, 18)))
             lbl.setToolTip(tip)
@@ -257,7 +267,7 @@ class LibraryPage(QWidget):
         bar.addSpacing(8)
         bar.addWidget(self.trash_btn)
 
-        # modalità Cartelle
+        # Folders mode
         self.crumbs = Breadcrumb()
         self.crumbs.navigate.connect(self.open_folder)
         self.folder_grid = self._make_grid(False)
@@ -268,10 +278,10 @@ class LibraryPage(QWidget):
         up_l.addWidget(self.crumbs)
         up_l.addWidget(self.folder_grid, 1)
 
-        # modalità Raccolta
+        # All photos mode
         self.all_grid = self._make_grid(True)
 
-        # modalità Per data
+        # By date mode
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(190)
@@ -283,7 +293,7 @@ class LibraryPage(QWidget):
         split.setStretchFactor(1, 1)
         split.setSizes([220, 900])
 
-        # modalità Etichette
+        # Tags mode
         self.tag_list = QListWidget()
         self.tag_list.setObjectName("tagList")
         self.tag_list.setIconSize(QSize(16, 16))
@@ -291,11 +301,11 @@ class LibraryPage(QWidget):
         self.tag_list.itemSelectionChanged.connect(self._on_tag_selection)
         self.tag_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tag_list.customContextMenuRequested.connect(self._tag_list_menu)
-        tag_hint = QLabel("Ctrl/⌘ + clic per vedere le foto con più etichette insieme.\n"
-                          "Per etichettare: seleziona le foto e premi T, oppure usa il tasto destro.")
+        tag_hint = QLabel(tr("Ctrl/⌘ + click to see the photos with several tags together.\nTo tag: select the "
+                             "photos and press T, or right-click."))
         tag_hint.setObjectName("hint")
         tag_hint.setWordWrap(True)
-        rename_b, delete_b = QPushButton("Rinomina…"), QPushButton("Elimina…")
+        rename_b, delete_b = QPushButton(tr("Rename…")), QPushButton(tr("Delete…"))
         rename_b.clicked.connect(self._rename_tag)
         delete_b.clicked.connect(self._delete_tag)
         tag_btns = QHBoxLayout()
@@ -325,7 +335,7 @@ class LibraryPage(QWidget):
         tags.changed.connect(self._fill_tags)
         file_events.changed.connect(self._file_changed)
 
-        self.empty = QLabel("Scegli una cartella per vedere le tue foto")
+        self.empty = QLabel(tr("Choose a folder to see your photos"))
         self.empty.setObjectName("emptyHint")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -351,25 +361,25 @@ class LibraryPage(QWidget):
 
     # ------------------------------------------------------------------
     def _sync_controls(self):
-        """Senza una libreria aperta, i comandi che non farebbero nulla sono spenti."""
+        """Without an open library, the commands that would do nothing are off."""
         for w in (self.modes, self.zoom):
             w.setEnabled(self.index is not None)
         self.refresh_btn.setEnabled(bool(self.root or self.unreachable))
 
     def _make_changes_bar(self) -> QWidget:
-        """Avviso con i file nuovi o mancanti dall'ultima apertura."""
+        """Notice with the files new or missing since the last opening."""
         self.changes_bar = QWidget()
         self.changes_bar.setObjectName("changesBar")
         self.changes_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.changes_label = QLabel()
-        show_b, close_b = QPushButton("Mostra elenco…"), QPushButton("Chiudi")
+        show_b, close_b = QPushButton(tr("Show list…")), QPushButton(tr("Close"))
         show_b.clicked.connect(lambda: run_modal(ChangesDialog(self.root, *self.changes, self.window())))
         close_b.clicked.connect(self.changes_bar.hide)
         self.analyze_b = QPushButton()
-        self.analyze_b.setToolTip("Cerca i volti solo nelle foto nuove; i nomi li dai tu in Persone")
+        self.analyze_b.setToolTip(tr("Looks for faces only in the new photos; you name them in People"))
         self.analyze_b.clicked.connect(lambda: self.analyze_requested.emit(self.to_analyze))
         self.analyze_b.hide()
-        self.to_analyze: list[str] = []  # foto nuove non ancora analizzate
+        self.to_analyze: list[str] = []  # new photos not analyzed yet
         l = QHBoxLayout(self.changes_bar)
         l.setContentsMargins(16, 6, 16, 6)
         l.addWidget(self.changes_label)
@@ -384,36 +394,36 @@ class LibraryPage(QWidget):
         return self.changes_bar
 
     def sync_analyze(self, *_):
-        """Quante foto nuove restano da analizzare (cambia mentre si usa Persone)."""
+        """How many new photos are left to analyze (it changes while using People)."""
         ok = self.faces is not None and self.faces.available()
         self.to_analyze = self.faces.store.not_scanned(self.to_analyze) if ok else []
         n = len(self.to_analyze)
-        self.analyze_b.setText(f"Analizza {'la nuova' if n == 1 else 'le nuove'} ({n})")
+        self.analyze_b.setText(trn(n, "Analyze the new one ({n})", "Analyze the new ones ({n})"))
         self.analyze_b.setVisible(n > 0)
         self.analyze_b.setEnabled(ok and not self.faces.is_busy())
 
     def _make_selection_bar(self) -> QWidget:
-        """Barra che compare quando ci sono foto selezionate, con le azioni possibili."""
+        """Bar that appears when photos are selected, with the possible actions."""
         self.sel_bar = QWidget()
         self.sel_bar.setObjectName("selectionBar")
         self.sel_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.sel_count = QLabel()
-        tag_b = QPushButton("Etichette…  (T)")
+        tag_b = QPushButton(tr("Tags…  (T)"))
         tag_b.clicked.connect(lambda: self.edit_selected_tags())
-        open_b = QPushButton("Apri")
+        open_b = QPushButton(tr("Open"))
         open_b.clicked.connect(self._open_selected)
-        fav_b = QPushButton("Preferiti")
+        fav_b = QPushButton(tr("Favorites"))
         fav_b.setIcon(heart_icon())
-        fav_b.setToolTip("Aggiunge le foto ai Preferiti, o le toglie se lo sono già (.)")
+        fav_b.setToolTip(tr("Adds the photos to Favorites, or removes them if they already are (.)"))
         fav_b.clicked.connect(lambda: self.toggle_favorite())
-        self.private_b = QPushButton("Sposta in private")
-        self.private_b.setToolTip("Sposta le foto nella cartella «private»: non compariranno in Raccolta, "
-                                  "Per data ed Etichette. Le vedi solo aprendo la cartella in Cartelle.")
+        self.private_b = QPushButton(tr("Move to private"))
+        self.private_b.setToolTip(tr("Moves the photos to the “private” folder: they won't appear in All photos, "
+                                     "By date and Tags. You only see them by opening the folder in Folders."))
         self.private_b.clicked.connect(lambda: self.toggle_private())
-        trash_b = QPushButton(f"Sposta nel cestino…  ({DEL_KEY})")
+        trash_b = QPushButton(tr("Move to the trash…  ({key})", key=del_key()))
         trash_b.setObjectName("danger")
         trash_b.clicked.connect(lambda: self.delete_selected())
-        clear_b = QPushButton("Deseleziona  (Esc)")
+        clear_b = QPushButton(tr("Deselect  (Esc)"))
         clear_b.clicked.connect(lambda: self.current_grid().clearSelection())
         l = QHBoxLayout(self.sel_bar)
         l.setContentsMargins(16, 6, 16, 6)
@@ -452,13 +462,14 @@ class LibraryPage(QWidget):
         return g
 
     def toggle_favorite(self, grid: MediaGrid | None = None):
-        """Aggiunge le foto selezionate ai Preferiti (o le toglie se lo sono già tutte)."""
+        """Adds the selected photos to Favorites (or removes them if they all are already)."""
         sel = (grid or self.current_grid()).selected_entries()
         if not sel:
             return
         now = self.tags.toggle_favorite([e.path for e in sel])
-        what = "1 foto" if len(sel) == 1 else f"{len(sel)} foto"
-        self.status.emit(f"{what} {'aggiunte ai' if now else 'tolte dai'} Preferiti")
+        n = len(sel)
+        self.status.emit(trn(n, "1 photo added to Favorites", "{n} photos added to Favorites") if now else
+                         trn(n, "1 photo removed from Favorites", "{n} photos removed from Favorites"))
 
     def _grids(self):
         return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid)
@@ -470,7 +481,7 @@ class LibraryPage(QWidget):
         grid = grid or self.current_grid()
         paths = [e.path for e in grid.selected_entries()]
         if not paths:
-            self.status.emit("Seleziona prima una o più foto")
+            self.status.emit(tr("First select one or more photos"))
             return
         run_modal(TagDialog(self.tags, paths, self.window()))
 
@@ -481,12 +492,12 @@ class LibraryPage(QWidget):
         if n:
             sel = self.current_grid().selected_entries()
             back = all(is_private(e.path, self.root) for e in sel)
-            self.private_b.setText("Togli da private" if back else "Sposta in private")
-        self.sel_count.setText(f"{n} {'elemento selezionato' if n == 1 else 'elementi selezionati'} su {total}")
+            self.private_b.setText(tr("Remove from private") if back else tr("Move to private"))
+        self.sel_count.setText(trn(n, "{n} item selected of {total}", "{n} items selected of {total}", total=total))
         self.sel_bar.setVisible(n > 0)
 
     def _update_view_count(self):
-        """Quante foto e video (e cartelle) mostra la vista corrente."""
+        """How many photos and videos (and folders) the current view shows."""
         if self.stack.currentIndex() >= 4 or not self.root or \
                 (self.stack.currentIndex() == 3 and not self._selected_tags() and not self.tag_grid.model_.items):
             self.view_count.setText("")
@@ -495,11 +506,11 @@ class LibraryPage(QWidget):
         folders = sum(1 for it in items if isinstance(it, FolderItem))
         videos = sum(1 for it in items if isinstance(it, Entry) and it.is_video)
         photos = len(items) - folders - videos
-        parts = [f"{photos} foto"] if photos or not (videos or folders) else []
+        parts = [photo_count(photos)] if photos or not (videos or folders) else []
         if videos:
-            parts.append(f"{videos} video")
+            parts.append(trn(videos, "1 video", "{n} videos"))
         if folders:
-            parts.append(f"{folders} {'cartella' if folders == 1 else 'cartelle'}")
+            parts.append(trn(folders, "1 folder", "{n} folders"))
         self.view_count.setText(" · ".join(parts))
         self._update_trash()
 
@@ -507,16 +518,16 @@ class LibraryPage(QWidget):
         grid = grid or self.current_grid()
         entries = grid.selected_entries()
         if not entries:
-            self.status.emit("Seleziona prima una o più foto")
+            self.status.emit(tr("First select one or more photos"))
             return
         n = len(entries)
-        what = f"«{entries[0].name}»" if n == 1 else f"questi {n} elementi"
-        box = QMessageBox(QMessageBox.Icon.Question, "Spostare nel cestino?",
-                          f"Spostare nel cestino {what}?", parent=self.window())
-        box.setInformativeText("Potrai recuperarli dal Cestino del sistema. "
-                               "Le loro etichette e i volti riconosciuti verranno tolti da HPM.")
-        ok = box.addButton("Sposta nel cestino", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+        question = tr("Move “{name}” to the trash?", name=entries[0].name) if n == 1 else \
+            tr("Move these {n} items to the trash?", n=n)
+        box = QMessageBox(QMessageBox.Icon.Question, tr("Move to the trash?"), question, parent=self.window())
+        box.setInformativeText(tr("You can get them back from the system trash. Their tags and recognized faces "
+                                  "will be removed from HPM."))
+        ok = box.addButton(tr("Move to the trash"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(ok)
         box.exec()
         if box.clickedButton() is not ok:
@@ -527,23 +538,20 @@ class LibraryPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         if done:
-            self.dates.update_seen(self.root, removed=done)  # tolti da HPM: non sono «mancanti»
+            self.dates.update_seen(self.root, removed=done)  # removed by HPM: they are not “missing”
             self._remove_entries(done)
             self.tags.forget(done)
             self.deleted.emit(done)
-            self.status.emit(f"{len(done)} {'elemento spostato' if len(done) == 1 else 'elementi spostati'} nel cestino")
+            self.status.emit(trn(len(done), "1 item moved to the trash", "{n} items moved to the trash"))
         if failed:
-            lines = "\n".join(f"• {os.path.basename(p)}: {err}" for p, err in failed[:10])
-            more = f"\n… e altri {len(failed) - 10}" if len(failed) > 10 else ""
-            QMessageBox.warning(self.window(), "Cestino",
-                                f"Non è stato possibile spostare {len(failed)} file:\n{lines}{more}")
+            QMessageBox.warning(self.window(), tr("Trash"), move_errors(failed))
 
     def toggle_private(self, grid: MediaGrid | None = None):
-        """Sposta le foto selezionate in «private», o le rimette al loro posto se sono già tutte private."""
+        """Moves the selected photos to “private”, or puts them back if they are all already private."""
         grid = grid or self.current_grid()
         sel = grid.selected_entries()
         if not sel or not self.root:
-            self.status.emit("Seleziona prima una o più foto")
+            self.status.emit(tr("First select one or more photos"))
             return
         back = all(is_private(e.path, self.root) for e in sel)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -553,7 +561,7 @@ class LibraryPage(QWidget):
             QApplication.restoreOverrideCursor()
         if done:
             self.tags.move_tags(done)
-            # le foto private non lasciano tracce nelle cache: miniature e date dei vecchi percorsi
+            # private photos leave no traces in the caches: thumbnails and dates of the old paths
             mtimes = {e.path: e.mtime for e in self.entries}
             for src, _dst in done:
                 if src in mtimes:
@@ -569,24 +577,22 @@ class LibraryPage(QWidget):
                 e = old.get(src)
                 if e:
                     rows.append((dst, e.mtime, os.path.getsize(dst), e.date.timestamp()))
-            self.dates.store(rows)  # niente da rileggere: la data di scatto è la stessa
+            self.dates.store(rows)  # nothing to read again: the shooting date is the same
             entries = [Entry(new_path[e.path], e.date, e.mtime) if e.path in new_path else e
                        for e in self.entries]
             entries.sort(key=lambda e: (e.date, e.name), reverse=True)
             self._set_entries(entries)
             n = len(done)
-            what = "1 foto" if n == 1 else f"{n} foto"
-            self.status.emit(f"{what} rimess{'a' if n == 1 else 'e'} al loro posto" if back else
-                             f"{what} spostat{'a' if n == 1 else 'e'} in «private»: le trovi in Cartelle")
+            self.status.emit(
+                trn(n, "1 photo put back in place", "{n} photos put back in place") if back else
+                trn(n, "1 photo moved to “private”: you find it in Folders",
+                    "{n} photos moved to “private”: you find them in Folders"))
         if failed:
-            lines = "\n".join(f"• {os.path.basename(p)}: {err}" for p, err in failed[:10])
-            more = f"\n… e altri {len(failed) - 10}" if len(failed) > 10 else ""
-            QMessageBox.warning(self.window(), "Foto private",
-                                f"Non è stato possibile spostare {len(failed)} file:\n{lines}{more}")
+            QMessageBox.warning(self.window(), tr("Private photos"), move_errors(failed))
 
     def _remove_entries(self, paths: list[str]):
         gone = set(paths)
-        # come Finder e Foto: dopo l'eliminazione diventa corrente la foto che veniva dopo
+        # like Finder and Photos: after deleting, the photo that came next becomes the current one
         rows = {}
         for g in self._grids():
             cur = g.currentIndex().row()
@@ -599,7 +605,7 @@ class LibraryPage(QWidget):
             g.model_.remove_paths(gone)
             if rows[g] >= 0:
                 self._select_row(g, rows[g])
-        # cartelle: conteggi e copertine cambiano, ma la vista resta dov'era
+        # folders: counts and covers change, but the view stays where it was
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value()
         self.folder_grid.model_.set_items(self.index.items_in(self.folder))
@@ -612,8 +618,8 @@ class LibraryPage(QWidget):
 
     @staticmethod
     def _select_row(grid: MediaGrid, row: int):
-        """Rende corrente la riga `row` (o l'ultima, se la lista è più corta), saltando le
-        intestazioni e le cartelle."""
+        """Makes the row `row` current (or the last one, if the list is shorter), skipping headers and
+        folders."""
         items = grid.model_.items
         if not items:
             return
@@ -626,8 +632,8 @@ class LibraryPage(QWidget):
         grid.selectionModel().setCurrentIndex(idx, grid.selectionModel().SelectionFlag.ClearAndSelect)
 
     def _file_changed(self, path: str):
-        """Un file è stato modificato (es. ruotato nel visualizzatore): aggiorna la sua voce,
-        così la miniatura viene rifatta."""
+        """A file was modified (e.g. rotated in the viewer): updates its entry, so that the thumbnail
+        is made again."""
         try:
             mtime = os.path.getmtime(path)
         except OSError:
@@ -653,31 +659,30 @@ class LibraryPage(QWidget):
             g.set_target_size(v)
 
     def choose_root(self):
-        d = QFileDialog.getExistingDirectory(self, "Cartella da visualizzare", self.root or os.path.expanduser("~"))
+        d = QFileDialog.getExistingDirectory(self, tr("Folder to view"), self.root or os.path.expanduser("~"))
         if d:
             self.load(d)
 
     def refresh(self):
-        """Rilegge la libreria aperta, o riprova con la cartella che non era raggiungibile."""
+        """Reads the open library again, or retries with the folder that couldn't be reached."""
         root = self.root or self.unreachable
         if root:
             self.load(root)
         else:
-            self.status.emit("Scegli prima una cartella")
+            self.status.emit(tr("First choose a folder"))
 
     def _show_unreachable(self, root: str):
-        """La cartella non c'è (es. disco esterno scollegato): lo si dice, senza dare per mancanti le foto."""
-        self.status.emit(f"Cartella non raggiungibile: {root}")
+        """The folder isn't there (e.g. disconnected external drive): say so, without reporting the photos as missing."""
+        self.status.emit(tr("Folder not reachable: {folder}", folder=root))
         if self.index is None:
             self.unreachable = root
             self.root_label.setText(root)
-            self.empty.setText("La cartella della libreria non è raggiungibile.\n"
-                               "Se è su un disco esterno o di rete, collegalo e premi «Aggiorna».\n"
-                               "Etichette e volti restano salvati.")
+            self.empty.setText(tr("The library folder can't be reached.\nIf it's on an external or network "
+                                  "drive, connect it and press “Refresh”.\nTags and faces are kept."))
         self._sync_controls()
 
     def load(self, root: str, quiet: bool = False):
-        """Legge la libreria. `quiet`: i file sono appena stati spostati da HPM, non vanno segnalati."""
+        """Reads the library. `quiet`: the files were just moved by HPM, they must not be reported."""
         if not root:
             return
         if not os.path.isdir(root):
@@ -686,37 +691,37 @@ class LibraryPage(QWidget):
         self._quiet = self._quiet or quiet
         if self.task:
             self.task.cancel()
-        # self.root resta quello della libreria mostrata finché la nuova non è pronta: le azioni
-        # sulle foto ancora a schermo (private, cestino…) devono agire sulla loro libreria
+        # self.root stays that of the library shown until the new one is ready: the actions on the
+        # photos still on screen (private, trash…) must act on their own library
         root = os.path.normpath(root)
         self.root_label.setText(root)
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.status.emit("Lettura della libreria…")
+        self.status.emit(tr("Reading the library…"))
         if self.index is None:
-            self.empty.setText("Caricamento della libreria…")
+            self.empty.setText(tr("Loading the library…"))
 
         def work(task):
             errors: list = []
             entries = scan_library(root, self.dates, progress=lambda d, t: task.report("", d, t),
                                    cancelled=task.is_cancelled, errors=errors)
-            if not os.path.isdir(root):  # disco scollegato durante la lettura: l'elenco non è completo
-                raise OSError("cartella non raggiungibile")
+            if not os.path.isdir(root):  # drive disconnected while reading: the list isn't complete
+                raise OSError(tr("folder not reachable"))
             seen = self.dates.last_seen(root)
             public = [e.path for e in entries if not is_private(e.path, root)]
             changes = (public, []) if seen is None else changes_since(
                 seen, public, [e.filename for e in errors if e.filename])
-            # etichette di foto spostate o rinominate fuori dall'app
+            # tags of photos moved or renamed outside the app
             relinked = self.tags.store.relink(e.path for e in entries) if entries else 0
             gone = []
-            if self.faces is not None and entries:  # libreria vuota: forse il disco non è montato
+            if self.faces is not None and entries:  # empty library: maybe the drive isn't mounted
                 self.faces.store.relink(public)
                 gone = self.faces.store.missing_photos(root, [e.filename for e in errors if e.filename])
-            thumbs.prune(self.provider.cache_dir)  # la cache delle miniature non cresce all'infinito
+            thumbs.prune(self.provider.cache_dir)  # the thumbnail cache doesn't grow forever
             return entries, relinked, len(errors), changes, seen is None, gone
 
         task = Task(work)
-        # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
+        # signals from an old (cancelled) read no longer touch the bar
         task.progress.connect(lambda *a, t=task: t is self.task and self._on_progress(*a))
         task.finished.connect(lambda entries, t=task: self._on_loaded(t, root, entries))
         task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(root, msg))
@@ -724,19 +729,19 @@ class LibraryPage(QWidget):
 
     def _load_failed(self, root: str, msg: str):
         self.task = None
-        self.root_label.setText(self.root or "Nessuna cartella scelta")
+        self.root_label.setText(self.root or tr("No folder chosen"))
         self.progress.hide()
         if not os.path.isdir(root):
             self._show_unreachable(root)
             return
-        self.status.emit(f"Errore: {msg}")
+        self.status.emit(tr("Error: {error}", error=msg))
         if self.index is None:
-            self.empty.setText("Impossibile leggere la cartella. Scegline un'altra.")
+            self.empty.setText(tr("The folder can't be read. Choose another one."))
 
     def _on_progress(self, _phase, done, total):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
-        self.status.emit(f"Lettura della libreria… {done}/{total}")
+        self.status.emit(tr("Reading the library… {done}/{total}", done=done, total=total))
 
     def _on_loaded(self, task, root: str, result):
         if task is not self.task:
@@ -746,7 +751,7 @@ class LibraryPage(QWidget):
         self.root = root
         self.unreachable = ""
         self.settings.setValue("library_root", root)
-        if self.index is None:  # all'avvio si riapre anche la sottocartella
+        if self.index is None:  # at startup the subfolder is opened again too
             saved = str(self.settings.value("library_folder", "") or "")
             if saved and inside(saved, root):
                 self.folder = os.path.normpath(saved)
@@ -755,7 +760,7 @@ class LibraryPage(QWidget):
         self._quiet = False
         self.changes = (new, missing) if report else ([], [])
         text = changes_text(*self.changes)
-        self.changes_label.setText(f"Dall'ultima apertura: {text}")
+        self.changes_label.setText(tr("Since the last opening: {changes}", changes=text))
         self.changes_bar.setVisible(bool(text))
         self.to_analyze = list(self.changes[0])
         self.sync_analyze()
@@ -764,12 +769,13 @@ class LibraryPage(QWidget):
         self.provider.retry_failed()
         self.progress.hide()
         self._set_entries(entries)
+        count = trn(len(self.public), "1 photo or video", "{n} photos and videos")
         if unreadable:
-            self.status.emit(f"{len(self.public)} foto e video · {unreadable} "
-                             f"{'cartella non leggibile' if unreadable == 1 else 'cartelle non leggibili'} "
-                             "(permessi)" + (f" · {text}" if text else ""))
+            self.status.emit(" · ".join(x for x in (count, trn(
+                unreadable, "1 unreadable folder (permissions)",
+                "{n} unreadable folders (permissions)"), text) if x))
         elif text:
-            self.status.emit(f"{len(self.public)} foto e video · {text}")
+            self.status.emit(f"{count} · {text}")
         if relinked:
             self.tags.changed.emit()
 
@@ -778,9 +784,9 @@ class LibraryPage(QWidget):
         self.public = [e for e in entries if not is_private(e.path, self.root)]
         self.index = FolderIndex(self.root, entries)
         videos = sum(1 for e in self.public if e.is_video)
-        self.status.emit(f"{len(self.public) - videos} foto e {videos} video")
+        self.status.emit(tr("{photos} photos and {videos} videos", photos=len(self.public) - videos, videos=videos))
         keep_folder = self.folder if self.folder and inside(self.folder, self.root) else self.root
-        while keep_folder != self.root and not os.path.isdir(keep_folder):  # sparita: la più vicina sopra
+        while keep_folder != self.root and not os.path.isdir(keep_folder):  # gone: the nearest one above
             up = os.path.dirname(keep_folder)
             keep_folder = up if inside(up, self.root) and up != keep_folder else self.root
         bar = self.folder_grid.verticalScrollBar()
@@ -803,17 +809,17 @@ class LibraryPage(QWidget):
         self._update_trash()
         self._update_view_count()
 
-    # --- Cartelle -------------------------------------------------------
+    # --- Folders ---------------------------------------------------------
     def open_folder(self, folder: str):
         if not self.index:
             return
         self.folder = os.path.normpath(folder)
-        # «private» non si riapre da sola al prossimo avvio
+        # “private” isn't opened again by itself at the next start
         self.settings.setValue("library_folder", self.root if is_private(self.folder, self.root) else self.folder)
         self.crumbs.set_path(self.root, self.folder)
         self.folder_grid.set_items(self.index.items_in(self.folder))
 
-    # --- Per data -------------------------------------------------------
+    # --- By date ---------------------------------------------------------
     def _fill_tree(self, keep=None):
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -824,7 +830,7 @@ class LibraryPage(QWidget):
             yi = QTreeWidgetItem([f"{year}   ({total})"])
             yi.setData(0, Qt.ItemDataRole.UserRole, (year, None))
             for month, items in months.items():
-                mi = QTreeWidgetItem([f"{MONTH_NAMES[month]}   ({len(items)})"])
+                mi = QTreeWidgetItem([f"{month_name(month)}   ({len(items)})"])
                 mi.setData(0, Qt.ItemDataRole.UserRole, (year, month))
                 yi.addChild(mi)
             self.tree.addTopLevelItem(yi)
@@ -833,12 +839,12 @@ class LibraryPage(QWidget):
                 yi.setExpanded(True)
         self._grouped = grouped
         kept = self._find_tree_item(keep) if keep else None
-        if kept:  # dopo un'eliminazione: resta sullo stesso mese senza ricaricare la griglia
+        if kept:  # after a deletion: stay on the same month without reloading the grid
             if kept.parent():
                 kept.parent().setExpanded(True)
             self.tree.setCurrentItem(kept)
             self.tree.blockSignals(False)
-            self._on_tree(kept, None)   # ricarica solo se il contenuto e' cambiato (es. foto spostata in private)
+            self._on_tree(kept, None)   # reload only if the content has changed (e.g. photo moved to private)
             return
         self.tree.blockSignals(False)
         if first:
@@ -868,7 +874,7 @@ class LibraryPage(QWidget):
         if [x.path for x in self.date_grid.model_.entries()] != [x.path for x in items]:
             self.date_grid.set_items(items)
 
-    # --- Etichette -------------------------------------------------------
+    # --- Tags ------------------------------------------------------------
     def _fill_tags(self):
         selected = {i.data(Qt.ItemDataRole.UserRole) for i in self.tag_list.selectedItems()}
         counts: dict[str, int] = {}
@@ -882,13 +888,13 @@ class LibraryPage(QWidget):
         self.tag_list.clear()
         blank = QPixmap(16, 16)
         blank.fill(Qt.GlobalColor.transparent)
-        none_item = QListWidgetItem(QIcon(blank), f"Senza etichetta   ({untagged})")
+        none_item = QListWidgetItem(QIcon(blank), tr("Untagged   ({n})", n=untagged))
         none_item.setData(Qt.ItemDataRole.UserRole, "")
         self.tag_list.addItem(none_item)
         persons = {p.label.casefold() for p in self.faces.store.persons()} if self.faces is not None else set()
         for name in sorted(counts, key=lambda n: (n != FAVORITE, n.casefold())):
             icon = heart_icon() if name == FAVORITE else people_icon() if name.casefold() in persons else tag_icon()
-            it = QListWidgetItem(icon, f"{name}   ({counts[name]})")
+            it = QListWidgetItem(icon, f"{tag_label(name)}   ({counts[name]})")
             it.setData(Qt.ItemDataRole.UserRole, name)
             self.tag_list.addItem(it)
             it.setSelected(name in selected)
@@ -902,17 +908,17 @@ class LibraryPage(QWidget):
     def _on_tag_selection(self):
         names = self._selected_tags()
         if not names:
-            self.tag_header.setText("Scegli un'etichetta a sinistra")
-            if self.tag_grid.model_.rowCount():   # set_items svuota la coda delle miniature di tutte le griglie
+            self.tag_header.setText(tr("Choose a tag on the left"))
+            if self.tag_grid.model_.rowCount():   # set_items empties the thumbnail queue of all the grids
                 self.tag_grid.set_items([])
             return
         if "" in names:
             items = [e for e in self.public if not self.tags.tags_of(e.path)]
-            self.tag_header.setText(f"Foto senza etichetta · {len(items)}")
+            self.tag_header.setText(tr("Untagged photos · {n}", n=len(items)))
         else:
             keys = self.tags.paths_with(names)
             items = [e for e in self.public if self.tags.key(e.path) in keys]
-            self.tag_header.setText(f"{' + '.join(names)} · {len(items)} foto")
+            self.tag_header.setText(f"{' + '.join(map(tag_label, names))} · {photo_count(len(items))}")
         old = [e.path for e in self.tag_grid.model_.entries()]
         if old != [e.path for e in items]:
             self.tag_grid.set_items(items)
@@ -925,19 +931,19 @@ class LibraryPage(QWidget):
             self.tag_list.clearSelection()
             it.setSelected(True)
         menu = QMenu(self)
-        menu.addAction("Rinomina…", self._rename_tag)
-        menu.addAction("Elimina…", self._delete_tag)
+        menu.addAction(tr("Rename…"), self._rename_tag)
+        menu.addAction(tr("Delete…"), self._delete_tag)
         menu.exec(self.tag_list.viewport().mapToGlobal(pos))
 
     def _one_selected_tag(self) -> str | None:
         names = [n for n in self._selected_tags() if n]
         if len(names) != 1:
-            QMessageBox.information(self, "Etichette", "Seleziona una sola etichetta.")
+            QMessageBox.information(self, tr("Tags"), tr("Select only one tag."))
             return None
         return names[0]
 
     def _person_of_tag(self, name: str):
-        """La persona (in Persone) che usa questa etichetta, se c'è."""
+        """The person (in People) who uses this tag, if any."""
         return self.faces.store.person_by_label(name) if self.faces is not None else None
 
     def _rename_tag(self):
@@ -945,20 +951,21 @@ class LibraryPage(QWidget):
         if not old:
             return
         person = self._person_of_tag(old)
-        title = "Rinomina persona" if person else "Rinomina etichetta"
-        new, ok = QInputDialog.getText(self, title, "Nuovo nome:", text=old)
-        new = clean_name(new)
+        title = tr("Rename person") if person else tr("Rename tag")
+        new, ok = QInputDialog.getText(self, title, tr("New name:"), text=tag_label(old))
+        new = typed_name(new)
         if not ok or not new or new == old:
             return
         if person:
-            # è l'etichetta di una persona: si rinomina la persona, che aggiorna l'etichetta
+            # it's the tag of a person: rename the person, which updates the tag
             self.faces.rename(person.id, new)
             return
         existing = next((n for n in self.tags.all_names() if n.casefold() == new.casefold()), None)
         if existing and existing.casefold() != old.casefold():
-            if QMessageBox.question(self, "Unire le etichette?",
-                                    f"L'etichetta «{existing}» esiste già.\n"
-                                    f"Vuoi unire «{old}» in «{existing}»?") != QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self, tr("Merge the tags?"),
+                                    tr("The tag “{existing}” already exists.\nDo you want to merge “{old}” into it?",
+                                       existing=tag_label(existing), old=tag_label(old))) \
+                    != QMessageBox.StandardButton.Yes:
                 return
         self.tags.rename(old, new)
 
@@ -970,19 +977,20 @@ class LibraryPage(QWidget):
         person = self._person_of_tag(name)
         if person:
             if QMessageBox.question(
-                    self, "Eliminare la persona?",
-                    f"«{name}» è l'etichetta di una persona riconosciuta in Persone.\n"
-                    f"Eliminandola elimini anche la persona: i suoi volti tornano da identificare e "
-                    f"l'etichetta viene tolta da {n} foto. Le foto non vengono toccate.") \
+                    self, tr("Delete the person?"),
+                    tr("“{name}” is the tag of a person recognized in People.\nDeleting it also deletes the "
+                       "person: their faces go back to be identified and the tag is removed from the photos "
+                       "({n}). The photos are not touched.", name=name, n=n)) \
                     == QMessageBox.StandardButton.Yes:
                 self.faces.delete_person(person.id)
             return
-        if QMessageBox.question(self, "Eliminare l'etichetta?",
-                                f"Eliminare «{name}» da {n} foto?\nLe foto non vengono toccate.") \
+        if QMessageBox.question(self, tr("Delete the tag?"),
+                                tr("Delete “{name}” from the photos ({n})?\nThe photos are not touched.",
+                                   name=tag_label(name), n=n)) \
                 == QMessageBox.StandardButton.Yes:
             self.tags.delete(name)
 
-    # --- apertura e menu -------------------------------------------------
+    # --- opening and menus -----------------------------------------------
     def _activate(self, grid: MediaGrid, it):
         if isinstance(it, FolderItem):
             self.open_folder(it.path)
@@ -1007,32 +1015,33 @@ class LibraryPage(QWidget):
                 from PySide6.QtCore import QItemSelectionModel
                 grid.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             n = len(grid.selected_entries())
-            menu.addAction("Apri", lambda: self._activate(grid, it))
+            menu.addAction(tr("Open"), lambda: self._activate(grid, it))
             fav = all(self.tags.is_favorite(e.path) for e in grid.selected_entries())
-            menu.addAction(heart_icon(not fav), ("Togli dai Preferiti" if fav else "Aggiungi ai Preferiti") + "  (.)",
+            menu.addAction(heart_icon(not fav), (tr("Remove from Favorites") if fav else tr("Add to Favorites")) + "  (.)",
                            lambda: self.toggle_favorite(grid))
-            menu.addAction(f"Etichette…  (T)" if n == 1 else f"Etichette di {n} foto…  (T)",
+            menu.addAction(tr("Tags…  (T)") if n == 1 else tr("Tags of {n} photos…  (T)", n=n),
                            lambda: self.edit_selected_tags(grid))
             menu.addSeparator()
-            menu.addAction("Apri con l'app predefinita", lambda: open_with_default_app(path))
+            menu.addAction(tr("Open with the default app"), lambda: open_with_default_app(path))
             back = all(is_private(e.path, self.root) for e in grid.selected_entries())
-            menu.addAction("Togli da private" if back else "Sposta in private",
+            menu.addAction(tr("Remove from private") if back else tr("Move to private"),
                            lambda: self.toggle_private(grid))
-            menu.addAction(f"Sposta nel cestino…  ({DEL_KEY})" if n == 1 else f"Sposta {n} elementi nel cestino…  ({DEL_KEY})",
+            menu.addAction(tr("Move to the trash…  ({key})", key=del_key()) if n == 1 else tr("Move {n} items to the trash…  ({key})",
+                                                                                 n=n, key=del_key()),
                            lambda: self.delete_selected(grid))
         else:
-            menu.addAction("Apri cartella", lambda: self.open_folder(path))
-        menu.addAction("Mostra nella cartella", lambda: reveal_in_file_manager(path))
+            menu.addAction(tr("Open folder"), lambda: self.open_folder(path))
+        menu.addAction(tr("Show in folder"), lambda: reveal_in_file_manager(path))
         if isinstance(it, Entry) and self.mode_group.checkedId() != 0:
-            act = QAction("Vai alla cartella in HPM", menu)
+            act = QAction(tr("Go to the folder in HPM"), menu)
             act.triggered.connect(lambda: (self.mode_group.button(0).setChecked(True), self.set_mode(0),
                                            self.open_folder(it.folder)))
             menu.addAction(act)
         menu.exec(grid.viewport().mapToGlobal(pos))
 
     def keyPressEvent(self, e):
-        # Backspace (da solo) torna alla cartella superiore in Cartelle; per il cestino serve ⌘⌫ o Canc,
-        # così un tasto premuto per sbaglio non sposta mai foto nel cestino
+        # Backspace (alone) goes to the parent folder in Folders; the trash needs ⌘⌫ or Del, so a key
+        # pressed by mistake never moves photos to the trash
         if (e.key() == Qt.Key.Key_Backspace and e.modifiers() == Qt.KeyboardModifier.NoModifier
                 and self.stack.currentIndex() == 0 and self.folder != self.root):
             self.open_folder(os.path.dirname(self.folder))

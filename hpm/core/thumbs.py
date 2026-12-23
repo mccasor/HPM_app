@@ -1,4 +1,4 @@
-"""Miniature delle foto con cache su disco."""
+"""Photo thumbnails with a cache on disk."""
 from __future__ import annotations
 
 import hashlib
@@ -9,7 +9,7 @@ from PIL import Image
 
 from .media import is_image, load_oriented
 
-THUMB_SIZE = 360  # lato lungo in pixel: basta per le griglie anche su schermi Retina
+THUMB_SIZE = 360  # long side in pixels: enough for the grids even on Retina displays
 
 
 def cache_path(cache_dir: str, path: str, mtime: float, size: int = THUMB_SIZE) -> str:
@@ -19,7 +19,7 @@ def cache_path(cache_dir: str, path: str, mtime: float, size: int = THUMB_SIZE) 
 
 def make_thumbnail(path: str, cache_dir: str, mtime: float | None = None,
                    size: int = THUMB_SIZE) -> str | None:
-    """Percorso della miniatura JPEG (creata se manca), None se il file non è un'immagine leggibile."""
+    """Path of the JPEG thumbnail (created if missing), None if the file isn't a readable image."""
     if not is_image(path):
         return None
     if mtime is None:
@@ -41,7 +41,7 @@ def make_thumbnail(path: str, cache_dir: str, mtime: float | None = None,
         elif img.mode != "RGB":
             img = img.convert("RGB")
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        # nome temporaneo diverso per ogni thread: due lavori sulla stessa miniatura non si pestano
+        # a different temporary name for each thread: two jobs on the same thumbnail don't clash
         tmp = f"{out}.{os.getpid()}-{threading.get_ident()}.tmp"
         try:
             img.save(tmp, "JPEG", quality=85)
@@ -56,9 +56,8 @@ def make_thumbnail(path: str, cache_dir: str, mtime: float | None = None,
 
 
 def prune(cache_dir: str, max_bytes: int = 1500 * 1024 * 1024) -> int:
-    """Tiene la cache delle miniature sotto `max_bytes` eliminando quelle usate meno di recente
-    (le miniature di file cambiati o spariti restano altrimenti per sempre). Restituisce quante
-    ne ha eliminate."""
+    """Keeps the thumbnail cache under `max_bytes` by deleting the least recently used ones (thumbnails
+    of files that changed or are gone would otherwise stay forever). Returns how many were deleted."""
     files = []
     total = 0
     for dirpath, _dirs, names in os.walk(cache_dir):

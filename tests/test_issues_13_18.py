@@ -1,5 +1,5 @@
-"""Test delle correzioni #13 (chiavi dei percorsi), #15 (una sola analisi dei volti), #16 (velocità
-dei doppioni), #17 (gruppi a catena) e #18 (titolo del visualizzatore)."""
+"""Tests of the fixes #13 (path keys), #15 (only one face analysis), #16 (speed of duplicates),
+#17 (chained groups) and #18 (viewer title)."""
 
 import os
 import random
@@ -19,7 +19,7 @@ from hpm.core.tags import TagStore
 
 mac_or_win = pytest.mark.skipif(
     sys.platform not in ("darwin", "win32"),
-    reason="file system che non distingue maiuscole e forme Unicode",
+    reason="file system that ignores case and Unicode forms",
 )
 
 
@@ -36,16 +36,16 @@ def nfd(s):
 def test_tags_found_with_any_unicode_form_or_case(tmp_path):
     folder = tmp_path / nfc("Città")
     folder.mkdir()
-    photo = folder / "Foto.JPG"
+    photo = folder / "Photo.JPG"
     photo.write_bytes(b"x")
     store = TagStore(str(tmp_path / "tags.sqlite"))
-    store.add([str(photo)], "Mare")
+    store.add([str(photo)], "Sea")
     variants = [
-        str(tmp_path / nfd("Città") / "Foto.JPG"),
-        str(tmp_path / nfc("CITTÀ") / "foto.jpg"),
+        str(tmp_path / nfd("Città") / "Photo.JPG"),
+        str(tmp_path / nfc("CITTÀ") / "photo.jpg"),
     ]
     for v in variants:
-        assert store.tags_of(v) == ["Mare"]
+        assert store.tags_of(v) == ["Sea"]
     store.close()
 
 
@@ -53,35 +53,35 @@ def test_tags_found_with_any_unicode_form_or_case(tmp_path):
 def test_real_path_restores_names_from_key(tmp_path):
     folder = tmp_path / nfc("Città")
     folder.mkdir()
-    photo = folder / "Foto.JPG"
+    photo = folder / "Photo.JPG"
     photo.write_bytes(b"x")
     key = path_key(str(photo))
-    assert key.endswith(nfc("città/foto.jpg").replace("/", os.sep))
+    assert key.endswith(nfc("città/photo.jpg").replace("/", os.sep))
     shown = real_path(key)
-    assert nfc(shown).endswith(nfc(os.path.join("Città", "Foto.JPG")))
+    assert nfc(shown).endswith(nfc(os.path.join("Città", "Photo.JPG")))
     assert path_key(shown) == key
-    missing = str(tmp_path / "non-esiste.jpg")
+    missing = str(tmp_path / "missing.jpg")
     assert real_path(missing) == missing
 
 
-def _old_key(path):  # come salvavano le chiavi le versioni fino alla 1.1.0
+def _old_key(path):  # how versions up to 1.1.0 saved the keys
     return os.path.normcase(os.path.abspath(path))
 
 
 @mac_or_win
 def test_old_tag_database_is_migrated(tmp_path):
     db = str(tmp_path / "tags.sqlite")
-    TagStore(db).close()  # crea lo schema...
+    TagStore(db).close()  # creates the schema...
     con = sqlite3.connect(db)
     con.execute(
         "PRAGMA user_version = 0"
-    )  # ...come se fosse di una versione precedente
+    )  # ...as if it were from a previous version
     a = _old_key(str(tmp_path / nfd("Città") / "A.jpg"))
     a_bis = _old_key(
         str(tmp_path / nfc("città") / "a.jpg")
-    )  # stesso file, scritto diverso
+    )  # same file, written differently
     con.executemany(
-        "INSERT INTO tags(id, name) VALUES (?, ?)", [(1, "Mare"), (2, "Estate")]
+        "INSERT INTO tags(id, name) VALUES (?, ?)", [(1, "Sea"), (2, "Summer")]
     )
     con.executemany(
         "INSERT INTO photos(key, fp) VALUES (?, ?)", [(a, "1:x"), (a_bis, "1:x")]
@@ -95,18 +95,18 @@ def test_old_tag_database_is_migrated(tmp_path):
 
     store = TagStore(db)
     assert sorted(store.tags_of(str(tmp_path / nfc("Città") / "A.jpg"))) == [
-        "Estate",
-        "Mare",
+        "Sea",
+        "Summer",
     ]
-    assert store.tags() == [("Estate", 1), ("Mare", 1)]
+    assert store.tags() == [("Sea", 1), ("Summer", 1)]
     store.close()
-    assert os.path.exists(db + ".prima-delle-chiavi-v1")
+    assert os.path.exists(db + ".before-keys-v1")
     con = sqlite3.connect(db)
     assert con.execute("PRAGMA user_version").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM photos").fetchone()[0] == 1
     con.close()
-    # la copia di sicurezza ha i dati di prima
-    old = sqlite3.connect(db + ".prima-delle-chiavi-v1")
+    # the backup copy has the earlier data
+    old = sqlite3.connect(db + ".before-keys-v1")
     assert old.execute("SELECT COUNT(*) FROM photos").fetchone()[0] == 2
     old.close()
 
@@ -117,7 +117,7 @@ def test_old_face_database_is_migrated(tmp_path):
     FaceStore(db, str(tmp_path / "crops")).close()
     con = sqlite3.connect(db)
     con.execute("PRAGMA user_version = 0")
-    old = _old_key(str(tmp_path / "Foto" / nfd("Così.JPG")))
+    old = _old_key(str(tmp_path / "Photos" / nfd("Così.JPG")))
     con.execute(
         "INSERT INTO faces(key, x, y, w, h, score, emb) VALUES (?, 0, 0, 1, 1, 1, ?)",
         (old, np.zeros(4, np.float32).tobytes()),
@@ -126,7 +126,7 @@ def test_old_face_database_is_migrated(tmp_path):
     con.commit()
     con.close()
     store = FaceStore(db, str(tmp_path / "crops"))
-    new_path = str(tmp_path / "foto" / nfc("così.jpg"))
+    new_path = str(tmp_path / "photos" / nfc("così.jpg"))
     assert store.is_scanned(new_path, 5.0, 10)
     assert store.face(1).key == path_key(new_path)
     store.close()
@@ -135,14 +135,14 @@ def test_old_face_database_is_migrated(tmp_path):
 def test_migration_runs_once_and_keeps_new_data(tmp_path):
     db = str(tmp_path / "tags.sqlite")
     store = TagStore(db)
-    store.add([str(tmp_path / "x.jpg")], "Mare")
+    store.add([str(tmp_path / "x.jpg")], "Sea")
     store.close()
     store = TagStore(db)
-    assert store.tags() == [("Mare", 1)]
+    assert store.tags() == [("Sea", 1)]
     store.close()
     assert not os.path.exists(
-        db + ".prima-delle-chiavi-v1"
-    )  # niente da migrare, niente copia
+        db + ".before-keys-v1"
+    )  # nothing to migrate, no copy
 
 
 # --- #15 ------------------------------------------------------------------------------------------
@@ -168,7 +168,7 @@ def test_only_one_face_analysis_at_a_time(service):
     assert first is not None and service.is_busy()
     assert (
         service.analyze_task(["/x/b.jpg"]) is None
-    )  # Organizza e Persone non possono sovrapporsi
+    )  # Organize and People can't overlap
     first.cancelled_sig.emit()
     assert not service.is_busy() and events == [True, False]
     assert service.analyze_task(["/x/b.jpg"]) is not None
@@ -177,7 +177,7 @@ def test_only_one_face_analysis_at_a_time(service):
 def test_clear_waits_for_running_analysis(service, tmp_path):
     calls = []
 
-    class FakeTask:  # l'analisi in corso: scrive ancora un volto prima di accorgersi dell'annullamento
+    class FakeTask:  # the running analysis: writes one more face before noticing the cancellation
         def cancel(self):
             calls.append("cancel")
 
@@ -194,7 +194,7 @@ def test_clear_waits_for_running_analysis(service, tmp_path):
     service.analysis = FakeTask()
     service.clear_all()
     assert calls == ["cancel", "wait"]
-    assert service.store.stats()[1] == 0  # nessun volto sopravvive alla cancellazione
+    assert service.store.stats()[1] == 0  # no face survives the deletion
 
 
 # --- #16 ------------------------------------------------------------------------------------------
@@ -213,11 +213,11 @@ def test_content_read_only_for_files_with_same_size(make_photo, tmp_path, monkey
     monkeypatch.setattr(
         duplicates, "content_hash", lambda p, *k: read.append(p) or real(p, *k)
     )
-    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["identiche"])
+    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["identical"])
     assert groups == [[0, 2]]
     assert sorted(read) == sorted(
         [a, c]
-    )  # b ha una dimensione unica: non serve leggerlo tutto
+    )  # b has a unique size: no need to read it all
 
 
 def test_similarity_search_is_fast_on_large_libraries():
@@ -225,9 +225,9 @@ def test_similarity_search_is_fast_on_large_libraries():
     hashes = [rnd.getrandbits(64) for _ in range(20000)]
     t0 = time.perf_counter()
     duplicates.cluster(
-        duplicates.similar_pairs(hashes, duplicates.SENSITIVITY["simili"])
+        duplicates.similar_pairs(hashes, duplicates.SENSITIVITY["similar"])
     )
-    assert time.perf_counter() - t0 < 5  # prima: 27,6 s
+    assert time.perf_counter() - t0 < 5  # before: 27.6 s
 
 
 # --- #17 ------------------------------------------------------------------------------------------
@@ -239,11 +239,11 @@ def test_chain_of_small_changes_does_not_join_distant_photos():
     chain = [h]
     for k in range(
         20
-    ):  # ogni passo cambia 3 bit: i vicini sono simili, gli estremi distano 60 bit
+    ):  # each step changes 3 bits: neighbors are similar, the ends are 60 bits apart
         for b in bits[k * 3 : (k + 1) * 3]:
             h ^= 1 << b
         chain.append(h)
-    threshold = duplicates.SENSITIVITY["molto simili"]
+    threshold = duplicates.SENSITIVITY["very similar"]
     groups = duplicates.cluster(duplicates.similar_pairs(chain, threshold))
     assert len(groups) > 1
     for g in groups:
@@ -259,14 +259,14 @@ def test_viewer_title_does_not_widen_the_window(qapp, make_photo, tmp_path):
     from hpm.ui.viewer import Viewer
 
     path = make_photo(
-        "Un nome di file davvero molto lungo " * 4 + ".jpg", datetime(2024, 1, 1)
+        "A really very long file name " * 4 + ".jpg", datetime(2024, 1, 1)
     )
     v = Viewer([Entry(path, datetime(2024, 1, 1), os.path.getmtime(path))], 0)
     v.title.setText(
         os.path.basename(path)
-        + "   ·   Etichette: "
-        + ", ".join(f"Persona {i}" for i in range(80))
+        + "   ·   Tags: "
+        + ", ".join(f"Person {i}" for i in range(80))
     )
-    assert v.minimumSizeHint().width() < 1000  # prima: 2568 px
-    assert v.title.toolTip().startswith("Un nome")  # il testo intero resta nel tooltip
+    assert v.minimumSizeHint().width() < 1000  # before: 2568 px
+    assert v.title.toolTip().startswith("A really")  # the full text stays in the tooltip
     v.deleteLater()

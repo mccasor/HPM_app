@@ -1,4 +1,4 @@
-"""Ricerca di file identici (stesso contenuto) e di foto simili (hash percettivo)."""
+"""Search for identical files (same content) and similar photos (perceptual hash)."""
 from __future__ import annotations
 
 import hashlib
@@ -10,11 +10,11 @@ from PIL import Image
 
 from .media import is_image, load_oriented
 
-# Soglie di distanza di Hamming sul dHash a 64 bit
+# Hamming distance thresholds on the 64-bit dHash
 SENSITIVITY = {
-    "identiche": -1,     # solo file identici byte per byte: l'hash percettivo non conta
-    "molto simili": 4,
-    "simili": 10,
+    "identical": -1,     # only byte-for-byte identical files: the perceptual hash doesn't count
+    "very similar": 4,
+    "similar": 10,
 }
 
 
@@ -29,22 +29,22 @@ def content_hash(path: str, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
-# Sotto queste soglie un'immagine è quasi uniforme (cielo, muro, foto nera, prato): il suo dHash
-# è 0 o quasi, uguale a quello di tante altre foto diverse, e non dice niente sulla somiglianza.
-MIN_CONTRAST = 4.0  # deviazione standard minima dei livelli di grigio (0-255) dell'anteprima
-MIN_BITS = 4        # bit a 1 (e a 0) minimi nell'hash
+# Below these thresholds an image is almost uniform (sky, wall, black photo, lawn): its dHash is
+# 0 or nearly so, the same as many other different photos, and says nothing about similarity.
+MIN_CONTRAST = 4.0  # minimum standard deviation of the preview's gray levels (0-255)
+MIN_BITS = 4        # minimum number of 1 bits (and of 0 bits) in the hash
 
 
 def dhash(path: str, size: int = 8) -> int | None:
-    """Difference hash a 64 bit; None per video, file illeggibili e immagini quasi uniformi."""
+    """64-bit difference hash; None for videos, unreadable files and almost uniform images."""
     if not is_image(path):
         return None
     try:
-        img = load_oriented(path, "L", (size * 16, size * 16))  # decodifica JPEG ridotta: più veloce
+        img = load_oriented(path, "L", (size * 16, size * 16))  # reduced JPEG decoding: faster
         small = img.convert("L").resize((size + 1, size), Image.LANCZOS)
     except Exception:
         return None
-    values = small.tobytes()  # un byte per pixel (modo "L")
+    values = small.tobytes()  # one byte per pixel (mode "L")
     mean = sum(values) / len(values)
     if (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5 < MIN_CONTRAST:
         return None
@@ -63,7 +63,7 @@ def hamming(a: int, b: int) -> int:
 
 
 class UnionFind:
-    """Insiemi disgiunti: unisce gli elementi simili in gruppi."""
+    """Disjoint sets: joins similar items into groups."""
 
     def __init__(self, n: int):
         self.parent = list(range(n))
@@ -80,7 +80,7 @@ class UnionFind:
             self.parent[max(ra, rb)] = min(ra, rb)
 
     def groups(self) -> list[list[int]]:
-        """Gruppi di indici, nell'ordine del primo elemento."""
+        """Groups of indices, in order of their first item."""
         out: dict[int, list[int]] = {}
         for i in range(len(self.parent)):
             out.setdefault(self.find(i), []).append(i)
@@ -89,8 +89,8 @@ class UnionFind:
 
 def similar_pairs(hashes: Sequence[int], threshold: int, block: int = 256,
                   cancelled: Callable[[], bool] | None = None) -> list[list[int]]:
-    """Per ogni hash, gli indici degli altri entro `threshold` bit (confronto a blocchi con numpy:
-    20.000 foto in pochi secondi anche a soglia alta)."""
+    """For each hash, the indices of the others within `threshold` bits (block comparison with numpy:
+    20,000 photos in a few seconds even with a high threshold)."""
     n = len(hashes)
     near: list[list[int]] = [[] for _ in range(n)]
     if n < 2 or threshold < 0:
@@ -100,7 +100,7 @@ def similar_pairs(hashes: Sequence[int], threshold: int, block: int = 256,
         if cancelled and cancelled():
             break
         rows = arr[start:start + block, None]
-        rest = arr[start + 1:]  # basta confrontare con i successivi
+        rest = arr[start + 1:]  # comparing with the following ones is enough
         dist = np.bitwise_count(rows ^ rest[None, :])
         for r, c in zip(*np.nonzero(dist <= threshold)):
             i, j = start + int(r), start + 1 + int(c)
@@ -111,9 +111,9 @@ def similar_pairs(hashes: Sequence[int], threshold: int, block: int = 256,
 
 
 def cluster(near: list[list[int]]) -> list[list[int]]:
-    """Gruppi intorno a un centro: si parte dalla foto con più vicine e le si danno tutte quelle
-    ancora libere entro la soglia, poi la successiva. A differenza dell'union-find, una catena di
-    foto che cambiano poco alla volta non unisce gli estremi, che possono essere molto diversi."""
+    """Groups around a center: start from the photo with the most neighbors and give it all those
+    still free within the threshold, then the next one. Unlike union-find, a chain of photos that
+    change a little at a time doesn't join its ends, which can be very different."""
     order = sorted(range(len(near)), key=lambda i: (-len(near[i]), i))
     taken = [False] * len(near)
     groups = []
@@ -136,12 +136,12 @@ def group_similar(
     cancelled: Callable[[], bool] | None = None,
     hashes: dict[str, tuple[str | None, int | None]] | None = None,
 ) -> list[list[int]]:
-    """Restituisce gruppi (liste di indici in `paths`, almeno 2) di file identici o simili.
+    """Returns groups (lists of indices into `paths`, at least 2) of identical or similar files.
 
-    Sono nello stesso gruppo i file con lo stesso contenuto e quelli il cui dHash differisce al più
-    di `threshold` bit dal centro del gruppo. Il contenuto si legge solo per i file che hanno la
-    stessa dimensione di un altro. `hashes` può contenere valori già calcolati
-    (percorso -> (content_hash o None, dhash)) e viene riempito con quelli nuovi.
+    A group holds the files with the same content and those whose dHash differs by at most
+    `threshold` bits from the center of the group. Content is read only for files that have the same
+    size as another. `hashes` can hold values already computed (path -> (content_hash or None,
+    dhash)) and is filled with the new ones.
     """
     n = len(paths)
     hashes = hashes if hashes is not None else {}
@@ -153,7 +153,7 @@ def group_similar(
         try:
             sizes.append(os.path.getsize(p))
         except OSError:
-            sizes.append(None)  # sparito nel frattempo: lo si ignora
+            sizes.append(None)  # gone in the meantime: ignore it
         if p in hashes:
             d = hashes[p][1]
         else:
@@ -163,7 +163,7 @@ def group_similar(
         if progress:
             progress(i + 1, n)
 
-    # 1. file identici: stesso contenuto, cercato solo tra quelli con la stessa dimensione
+    # 1. identical files: same content, searched only among those of the same size
     by_size: dict[int, list[int]] = {}
     for i, size in enumerate(sizes):
         if size is not None:
@@ -189,7 +189,7 @@ def group_similar(
                 by_content[ch] = i
     exact = uf.groups()
 
-    # 2. foto simili: un rappresentante per ogni gruppo di identici
+    # 2. similar photos: one representative for each group of identical files
     reps = [k for k, g in enumerate(exact) if any(dh[i] is not None for i in g)]
     rep_hash = [next(dh[i] for i in exact[k] if dh[i] is not None) for k in reps]
     similar = cluster(similar_pairs(rep_hash, threshold, cancelled=cancelled))
@@ -203,6 +203,6 @@ def group_similar(
 
 
 def best_index(infos: Iterable[tuple[int, int, int]]) -> int:
-    """Indice dell'elemento migliore dati (pixel, byte, -ordine): risoluzione, poi peso."""
+    """Index of the best item given (pixels, bytes, -order): resolution first, then size."""
     infos = list(infos)
     return max(range(len(infos)), key=lambda i: infos[i])

@@ -1,4 +1,4 @@
-"""Riconoscimento dei file multimediali e lettura della data di scatto."""
+"""Recognizing media files and reading the shooting date."""
 from __future__ import annotations
 
 import os
@@ -8,40 +8,42 @@ from datetime import datetime, timedelta, timezone
 
 from PIL import Image, ImageOps
 
-try:  # supporto HEIC/HEIF (foto iPhone)
+from ..i18n import language, tr
+
+try:  # HEIC/HEIF support (iPhone photos)
     import pillow_heif
 
     pillow_heif.register_heif_opener()
-except Exception:  # pragma: no cover - libreria opzionale
+except Exception:  # pragma: no cover - optional library
     pass
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 VIDEO_EXT = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".3gp", ".webm"}
 MEDIA_EXT = IMAGE_EXT | VIDEO_EXT
 
-MONTH_NAMES = {
-    1: "Gennaio", 2: "Febbraio", 3: "Marzo", 4: "Aprile",
-    5: "Maggio", 6: "Giugno", 7: "Luglio", 8: "Agosto",
-    9: "Settembre", 10: "Ottobre", 11: "Novembre", 12: "Dicembre",
-}
+
+def month_name(month: int) -> str:
+    return (tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"),
+            tr("August"), tr("September"), tr("October"), tr("November"), tr("December"))[month - 1]
+
 
 _EXIF_IFD = 0x8769
 _TAG_DATETIME_ORIGINAL = 36867
 _TAG_DATETIME_DIGITIZED = 36868
 _TAG_DATETIME = 306
 
-_MIN_YEAR = 1971           # metadati (EXIF, video): prima di così è un orologio non impostato
-_MIN_FILENAME_YEAR = 1990  # nei nomi dei file 19xx è più spesso un numero qualsiasi che una data
+_MIN_YEAR = 1971           # metadata (EXIF, video): earlier than this is a clock that was never set
+_MIN_FILENAME_YEAR = 1990  # in file names 19xx is more often any number than a date
 _FILENAME_DATE = re.compile(
     r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])"
-    # ora facoltativa, con i millisecondi che alcuni telefoni aggiungono (PXL_20230512_101530123)
+    # optional time, with the milliseconds that some phones add (PXL_20230512_101530123)
     r"(?:[-_ T.]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:\d{3})?)?(?!\d)"
 )
 
 
 def plausible(dt: datetime | None, min_year: int = _MIN_YEAR) -> datetime | None:
-    """`dt` se è una data di scatto credibile: non prima di `min_year` e non nel futuro (con un
-    giorno di margine per i fusi orari). Altrimenti None."""
+    """`dt` if it's a believable shooting date: not before `min_year` and not in the future (with a
+    day of margin for time zones). Otherwise None."""
     if dt is None or dt.year < min_year or dt > datetime.now() + timedelta(days=1):
         return None
     return dt
@@ -81,7 +83,7 @@ def _parse_exif_date(value) -> datetime | None:
 
 
 def exif_date(path: str | os.PathLike) -> datetime | None:
-    """Data di scatto dai metadati EXIF (JPEG, HEIC, PNG, TIFF, WEBP)."""
+    """Shooting date from the EXIF metadata (JPEG, HEIC, PNG, TIFF, WEBP)."""
     try:
         with Image.open(path) as img:
             exif = img.getexif()
@@ -104,7 +106,7 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})")
 
 
 def _atoms(f, start: int, end: int):
-    """Atomi figli tra start ed end: (tipo, inizio dati, fine)."""
+    """Child atoms between start and end: (type, data start, end)."""
     pos = start
     while pos + 8 <= end:
         f.seek(pos)
@@ -125,7 +127,7 @@ def _atoms(f, start: int, end: int):
 
 
 def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
-    # 'meta' in stile MP4 ha 4 byte di versione/flag prima dei figli, in stile QuickTime no
+    # MP4-style 'meta' has 4 version/flag bytes before its children, QuickTime-style doesn't
     f.seek(meta_start + 4)
     if f.read(4) == b"hdlr":
         children = (meta_start, meta_end)
@@ -138,7 +140,7 @@ def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
             count = struct.unpack(">I", f.read(4))[0]
             for _ in range(min(count, 256)):
                 ksize = struct.unpack(">I", f.read(4))[0]
-                f.read(4)  # namespace, es. 'mdta'
+                f.read(4)  # namespace, e.g. 'mdta'
                 keys.append(f.read(max(0, ksize - 8)))
         elif kind == b"ilst":
             ilst = (s, e)
@@ -150,11 +152,11 @@ def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
             continue
         for dkind, ds, de in _atoms(f, s, e):
             if dkind == b"data":
-                f.seek(ds + 8)  # tipo + lingua
+                f.seek(ds + 8)  # type + language
                 m = _ISO_DATE.search(f.read(min(64, de - ds - 8)).decode("utf-8", "ignore"))
                 if m:
                     try:
-                        dt = datetime(*map(int, m.groups()))  # ora locale dello scatto
+                        dt = datetime(*map(int, m.groups()))  # local time of the shot
                     except ValueError:
                         return None
                     return plausible(dt)
@@ -171,12 +173,12 @@ def _mvhd_date(f, s: int) -> datetime | None:
     dt = _QT_EPOCH + timedelta(seconds=secs)
     if dt.year < _MIN_YEAR:
         return None
-    return plausible(dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None))  # mvhd è in UTC
+    return plausible(dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None))  # mvhd is in UTC
 
 
 def video_date(path: str | os.PathLike) -> datetime | None:
-    """Data di ripresa dei file MP4/MOV: prima 'com.apple.quicktime.creationdate' (iPhone,
-    resta corretta anche dopo esportazioni e copie), poi l'atomo 'mvhd'."""
+    """Shooting date of MP4/MOV files: first 'com.apple.quicktime.creationdate' (iPhone, stays
+    right even after exports and copies), then the 'mvhd' atom."""
     if ext_of(path) not in {".mov", ".mp4", ".m4v", ".3gp"}:
         return None
     try:
@@ -204,7 +206,7 @@ def video_date(path: str | os.PathLike) -> datetime | None:
 
 
 def filename_date(path: str | os.PathLike) -> datetime | None:
-    """Data nel nome file, es. IMG_20230512_101530.jpg o IMG-20230512-WA0001.jpg."""
+    """Date in the file name, e.g. IMG_20230512_101530.jpg or IMG-20230512-WA0001.jpg."""
     m = _FILENAME_DATE.search(os.path.basename(str(path)))
     if not m:
         return None
@@ -217,19 +219,19 @@ def filename_date(path: str | os.PathLike) -> datetime | None:
 
 
 def file_date(path: str | os.PathLike) -> datetime:
-    """Data più vecchia tra modifica e creazione del file."""
+    """The older date between file modification and creation."""
     st = os.stat(path)
     candidates = [st.st_mtime]
     birth = getattr(st, "st_birthtime", None)
     if birth:
         candidates.append(birth)
     elif os.name == "nt":
-        candidates.append(st.st_ctime)  # su Windows ctime è la data di creazione
+        candidates.append(st.st_ctime)  # on Windows ctime is the creation date
     return datetime.fromtimestamp(min(candidates))
 
 
 def media_date(path: str | os.PathLike) -> datetime:
-    """Miglior stima della data di scatto: EXIF, metadati video, nome file, data del file."""
+    """Best estimate of the shooting date: EXIF, video metadata, file name, file date."""
     if is_image(path):
         dt = exif_date(path)
         if dt:
@@ -242,12 +244,18 @@ def media_date(path: str | os.PathLike) -> datetime:
 
 
 def month_label(dt: datetime) -> str:
-    return f"{MONTH_NAMES[dt.month]} {dt.year}"
+    return f"{month_name(dt.month)} {dt.year}"
+
+
+def format_date(dt: datetime) -> str:
+    """E.g. "24 December 2025, 11:09"; in Italian months are lowercase."""
+    month = month_name(dt.month)
+    return f"{dt.day} {month.lower() if language() == 'it' else month} {dt.year}, {dt:%H:%M}"
 
 
 def iter_media(root: str | os.PathLike, recursive: bool = True, errors: list | None = None):
-    """Percorre la cartella restituendo i percorsi dei file multimediali (salta le cartelle nascoste).
-    Le cartelle che non si possono leggere (permessi) finiscono in `errors`, se indicato."""
+    """Walks the folder returning the paths of the media files (skips hidden folders). Folders that
+    can't be read (permissions) end up in `errors`, if given."""
     root = str(root)
     if not recursive:
         try:
@@ -269,8 +277,8 @@ def iter_media(root: str | os.PathLike, recursive: bool = True, errors: list | N
 
 def load_oriented(path: str | os.PathLike, draft_mode: str | None = None,
                   draft_size: tuple[int, int] | None = None) -> Image.Image:
-    """Apre l'immagine, la raddrizza secondo l'orientamento EXIF e la carica in memoria (il file
-    viene chiuso). Con `draft_*` i JPEG vengono decodificati già ridotti, molto più in fretta."""
+    """Opens the image, straightens it according to the EXIF orientation and loads it in memory (the
+    file is closed). With `draft_*` JPEGs are decoded already scaled down, much faster."""
     with Image.open(path) as img:
         if draft_mode:
             img.draft(draft_mode, draft_size)

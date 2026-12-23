@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller: su Windows produce un unico HomePhotoManager.exe, su macOS l'app
-# "Home Photo Manager.app" (che tools/build.py impacchetta nel .dmg).
+# PyInstaller: on Windows it produces a single HomePhotoManager.exe, on macOS the app
+# "Home Photo Manager.app" (which tools/build.py packs into the .dmg).
 import sys
 
 from hpm import MIN_MACOS, __version__
@@ -26,14 +26,14 @@ a = Analysis(
     excludes=EXCLUDES,
     noarchive=False,
 )
-# il modulo video di OpenCV (FFmpeg, ~30 MB) non serve: i video li gestisce Qt
+# the OpenCV video module (FFmpeg, ~30 MB) isn't needed: videos are handled by Qt
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
 
-# Parti di Qt che arrivano solo tramite plugin che l'app non usa (usa QtCore/Gui/Widgets/Multimedia):
+# Parts of Qt that only come with plugins the app doesn't use (it uses QtCore/Gui/Widgets/Multimedia):
 # - imageformats/qpdf -> QtPdf
-# - platforminputcontexts (tastiera virtuale) -> QtVirtualKeyboard, QtQuick, QtQml*, QtOpenGL
-# - tls, networkinformation, generic (TUIO touch): rete di Qt non usata (gli aggiornamenti usano urllib)
-# QtNetwork resta: QtMultimedia ne dipende.
+# - platforminputcontexts (virtual keyboard) -> QtVirtualKeyboard, QtQuick, QtQml*, QtOpenGL
+# - tls, networkinformation, generic (TUIO touch): Qt networking, not used (updates use urllib)
+# QtNetwork stays: QtMultimedia depends on it.
 QT_UNUSED = (
     "QtPdf", "libqpdf", "QtQuick", "QtQml", "QtVirtualKeyboard", "QtOpenGL",
     "plugins/platforminputcontexts", "plugins/tls", "plugins/networkinformation", "plugins/generic",
@@ -65,10 +65,10 @@ if sys.platform == "darwin":
             "LSMinimumSystemVersion": MIN_MACOS,
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.photography",
-            "NSDesktopFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
-            "NSDocumentsFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
-            "NSDownloadsFolderUsageDescription": "Per leggere e organizzare le foto che scegli.",
-            "NSRemovableVolumesUsageDescription": "Per leggere le foto da dischi esterni e schede.",
+            "NSDesktopFolderUsageDescription": "To read and organize the photos you choose.",
+            "NSDocumentsFolderUsageDescription": "To read and organize the photos you choose.",
+            "NSDownloadsFolderUsageDescription": "To read and organize the photos you choose.",
+            "NSRemovableVolumesUsageDescription": "To read photos from external drives and cards.",
         },
     )
 else:

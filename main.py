@@ -1,4 +1,4 @@
-"""Avvio di Home Photo Manager (anche punto d'ingresso per PyInstaller)."""
+"""Start of Home Photo Manager (also the entry point for PyInstaller)."""
 import multiprocessing
 import sys
 

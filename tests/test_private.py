@@ -22,20 +22,20 @@ def test_is_private(tmp_path):
 
 def test_round_trip_restores_original_folder(tmp_path):
     root = str(tmp_path)
-    src = _touch(os.path.join(root, "2024", "Marzo", "a.jpg"), b"A")
+    src = _touch(os.path.join(root, "2024", "March", "a.jpg"), b"A")
     done, failed = make_private(root, [src])
     assert not failed and len(done) == 1
     target = done[0][1]
     assert target == os.path.join(private_dir(root), "a.jpg")
     assert not os.path.exists(src) and os.path.exists(target)
-    assert load_origins(root) == {"private/a.jpg": "2024/Marzo/a.jpg"}
+    assert load_origins(root) == {"private/a.jpg": "2024/March/a.jpg"}
 
     done, failed = make_public(root, [target])
     assert not failed and done == [(target, src)]
     assert os.path.exists(src) and not os.path.exists(target)
     assert load_origins(root) == {}
     assert not os.path.exists(os.path.join(private_dir(root), ORIGINS_FILE))
-    assert not os.path.exists(private_dir(root))  # vuota: tolta
+    assert not os.path.exists(private_dir(root))  # empty: removed
 
 
 def test_never_overwrites(tmp_path):
@@ -45,20 +45,20 @@ def test_never_overwrites(tmp_path):
     done, _ = make_private(root, [a, b])
     targets = sorted(os.path.basename(t) for _, t in done)
     assert targets == ["a.jpg", "a_1.jpg"]
-    # il posto originale è stato occupato da un altro file: si torna accanto, con un altro nome
-    _touch(a, b"nuovo")
+    # the original place was taken by another file: it goes back next to it, with another name
+    _touch(a, b"new")
     back, _ = make_public(root, [t for _, t in done])
     assert sorted(os.path.relpath(t, root) for _, t in back) == sorted(
         [os.path.join("x", "a_1.jpg"), os.path.join("y", "a.jpg")])
     with open(a, "rb") as f:
-        assert f.read() == b"nuovo"
+        assert f.read() == b"new"
 
 
 def test_unknown_origin_goes_to_root_and_skips(tmp_path):
     root = str(tmp_path)
-    manual = _touch(os.path.join(root, "private", "m.jpg"))  # messa a mano, senza annotazione
+    manual = _touch(os.path.join(root, "private", "m.jpg"))  # put there by hand, without a note
     public = _touch(os.path.join(root, "p.jpg"))
-    done, _ = make_public(root, [manual, public])  # p.jpg non è privata: ignorata
+    done, _ = make_public(root, [manual, public])  # p.jpg isn't private: ignored
     assert done == [(manual, os.path.join(root, "m.jpg"))]
     done, _ = make_private(root, [os.path.join(root, "m.jpg"), os.path.join(root, "private", "zz.jpg")])
     assert len(done) == 1
@@ -66,7 +66,7 @@ def test_unknown_origin_goes_to_root_and_skips(tmp_path):
 
 def test_missing_file_is_reported(tmp_path):
     done, failed = make_private(str(tmp_path), [os.path.join(str(tmp_path), "no.jpg")])
-    assert done == [] and failed[0][1] == "file non trovato"
+    assert done == [] and failed[0][1] == "file not found"
 
 
 def test_organizer_skips_excluded_folder(tmp_path, monkeypatch):

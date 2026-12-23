@@ -1,4 +1,4 @@
-"""Esecuzione di funzioni lunghe in un thread, con avanzamento e annullamento."""
+"""Running long functions in a thread, with progress and cancellation."""
 from __future__ import annotations
 
 import threading
@@ -9,16 +9,16 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 
 class Task(QObject):
-    progress = Signal(str, int, int)   # fase, fatti, totale
-    finished = Signal(object)          # risultato
-    failed = Signal(str)               # messaggio d'errore
+    progress = Signal(str, int, int)   # phase, done, total
+    finished = Signal(object)          # result
+    failed = Signal(str)               # error message
     cancelled_sig = Signal()
 
     def __init__(self, fn: Callable[..., Any], *args, **kwargs):
         super().__init__()
         self._fn, self._args, self._kwargs = fn, args, kwargs
         self._cancel = threading.Event()
-        self.always_finish = False  # True: consegna il risultato parziale anche se annullato
+        self.always_finish = False  # True: delivers the partial result even if cancelled
         self._done = threading.Event()
         self._started = False
 
@@ -29,11 +29,11 @@ class Task(QObject):
         return self._cancel.is_set()
 
     def running(self) -> bool:
-        """Avviato e non ancora terminato (il lavoro nel thread e' ancora in corso)."""
+        """Started and not finished yet (the work in the thread is still going on)."""
         return self._started and not self._done.is_set()
 
     def wait(self, timeout: float | None = None) -> bool:
-        """Aspetta la fine del lavoro nel thread; False se scade il tempo."""
+        """Waits for the end of the work in the thread; False if the time runs out."""
         return self._done.wait(timeout) if self._started else True
 
     def report(self, phase: str, done: int, total: int):
@@ -43,7 +43,7 @@ class Task(QObject):
         task = self
 
         class _Runner(QRunnable):
-            def run(self):  # noqa: D401 - eseguito nel thread di lavoro
+            def run(self):  # noqa: D401 - executed in the worker thread
                 try:
                     task._run()
                 finally:

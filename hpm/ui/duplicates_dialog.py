@@ -1,4 +1,4 @@
-"""Finestra di scelta dei doppioni: per ogni gruppo di foto simili si spuntano quelle da tenere."""
+"""Window to choose among duplicates: in each group of similar photos you tick the ones to keep."""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ..core.organizer import MediaItem, default_keep
 from .thumbnails import ThumbnailProvider
 from .widgets import ElidedLabel, run_modal
@@ -35,13 +36,13 @@ class _Card(QFrame):
         self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb.setObjectName("dupThumb")
         self.thumb.setCursor(Qt.CursorShape.PointingHandCursor)
-        # clic = cambia «Tieni», doppio clic = apre la foto. Il clic aspetta l'intervallo del doppio clic:
-        # cosi' aprire una foto non cambia di nascosto cosa tenere
+        # click = toggles “Keep”, double click = opens the photo. The click waits for the double-click
+        # interval: that way opening a photo doesn't silently change what to keep
         self._click = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
         self._click.timeout.connect(lambda: self.check.toggle())
         self.thumb.mouseReleaseEvent = lambda e: (e.button() == Qt.MouseButton.LeftButton and self._click.start())
         self.thumb.mouseDoubleClickEvent = lambda e: (self._click.stop(), on_open(item))
-        self.check = QCheckBox("Tieni")
+        self.check = QCheckBox(tr("Keep"))
         self.check.setChecked(checked)
         self.check.toggled.connect(self._restyle)
         info = [item.name]
@@ -62,7 +63,7 @@ class _Card(QFrame):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.addWidget(self.thumb)
         if item.in_destination:
-            tag = QLabel("già nella destinazione")
+            tag = QLabel(tr("already in the destination"))
             tag.setObjectName("dupTag")
             lay.addWidget(tag)
         lay.addWidget(self.check)
@@ -81,7 +82,7 @@ class _Card(QFrame):
             self.thumb.setPixmap(pm.scaled(self.SIZE, self.SIZE, Qt.AspectRatioMode.KeepAspectRatio,
                                            Qt.TransformationMode.SmoothTransformation))
         elif self.provider.is_failed(self.item.path):
-            self.thumb.setText("(anteprima non disponibile)")
+            self.thumb.setText(tr("(preview not available)"))
         else:
             self.thumb.setText("…")
 
@@ -94,22 +95,22 @@ class _Card(QFrame):
 class DuplicatesDialog(QDialog):
     def __init__(self, groups: list[list[MediaItem]], provider: ThumbnailProvider, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Foto doppie o simili")
+        self.setWindowTitle(tr("Duplicate or similar photos"))
         self.resize(1100, 760)
         self.groups = groups
         self.provider = provider
         self.cards: list[list[_Card]] = []
         self._by_path: dict[str, _Card] = {}
 
-        head = QLabel(f"Trovati <b>{len(groups)}</b> gruppi di foto uguali o simili. "
-                      "Spunta quelle da <b>tenere</b> (anche più di una). Clic sull'anteprima per "
-                      "spuntare, doppio clic per vederla in grande.")
+        head = QLabel(tr("Groups of identical or similar photos: <b>{n}</b>. Tick the ones to <b>keep</b> (even "
+                         "more than one). Click the preview to tick it, double click to see it large.",
+                         n=len(groups)))
         head.setWordWrap(True)
         head.setObjectName("dupHead")
 
-        all_best = QPushButton("Tieni solo la migliore ovunque")
+        all_best = QPushButton(tr("Keep only the best one everywhere"))
         all_best.clicked.connect(lambda: self._set_all("best"))
-        all_keep = QPushButton("Tieni tutte ovunque")
+        all_keep = QPushButton(tr("Keep all everywhere"))
         all_keep.clicked.connect(lambda: self._set_all("all"))
         tools = QHBoxLayout()
         tools.addWidget(all_best)
@@ -125,11 +126,11 @@ class DuplicatesDialog(QDialog):
             box.setObjectName("dupGroup")
             box_l = QVBoxLayout(box)
             title = QHBoxLayout()
-            t = QLabel(f"Gruppo {gi + 1} di {len(groups)} · {len(group)} foto")
+            t = QLabel(tr("Group {i} of {total} · {n} photos", i=gi + 1, total=len(groups), n=len(group)))
             t.setObjectName("dupGroupTitle")
             title.addWidget(t)
             title.addStretch(1)
-            for text, mode in (("Solo la migliore", "best"), ("Tutte", "all"), ("Nessuna", "none")):
+            for text, mode in ((tr("Only the best"), "best"), (tr("All"), "all"), (tr("None"), "none")):
                 b = QPushButton(text)
                 b.setProperty("compact", True)
                 b.clicked.connect(lambda _=False, gi=gi, mode=mode: self._set_group(gi, mode))
@@ -152,14 +153,14 @@ class DuplicatesDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(body)
-        # le richieste di miniature troppo vecchie vengono scartate: si richiedono di nuovo
-        # quelle delle schede che tornano visibili
+        # thumbnail requests that are too old are dropped: ask again for those of the cards that
+        # become visible again
         scroll.verticalScrollBar().valueChanged.connect(self._refresh_visible)
 
         buttons = QDialogButtonBox()
-        ok = buttons.addButton("Continua", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok = buttons.addButton(tr("Continue"), QDialogButtonBox.ButtonRole.AcceptRole)
         ok.setObjectName("primary")
-        buttons.addButton("Annulla", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton(tr("Cancel"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         self.warn = QLabel()
@@ -210,9 +211,9 @@ class DuplicatesDialog(QDialog):
     def _accept(self):
         empty = [gi + 1 for gi, cards in enumerate(self.cards) if not any(c.check.isChecked() for c in cards)]
         if empty and self.warn.property("confirmed") != tuple(empty):
-            self.warn.setText(f"Attenzione: nei gruppi {', '.join(map(str, empty[:8]))}"
-                              f"{'…' if len(empty) > 8 else ''} non tieni nessuna foto. "
-                              "Premi di nuovo Continua per confermare.")
+            listed = ", ".join(map(str, empty[:8])) + ("…" if len(empty) > 8 else "")
+            self.warn.setText(tr("Warning: you are not keeping any photo in these groups: {groups}. "
+                                 "Press Continue again to confirm.", groups=listed))
             self.warn.setProperty("confirmed", tuple(empty))
             return
         self.accept()

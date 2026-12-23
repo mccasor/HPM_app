@@ -1,15 +1,16 @@
-"""Etichette nell'interfaccia: archivio con segnale di modifica, pannello e finestra di modifica."""
+"""Tags in the interface: archive with a change signal, panel and editing window."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, QStringListModel, Qt, Signal
 from PySide6.QtWidgets import (QCompleter, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.tags import FAVORITE, TagStore, clean_name
+from ..i18n import tr
+from ..core.tags import FAVORITE, TagStore, tag_label, typed_name
 
 
 class Tags(QObject):
-    """Archivio condiviso tra le pagine: chi modifica chiama i metodi qui, che avvisano tutti."""
+    """Archive shared between the pages: whoever changes it calls the methods here, which notify all."""
 
     changed = Signal()
 
@@ -17,7 +18,7 @@ class Tags(QObject):
         super().__init__(parent)
         self.store = TagStore(db_path)
 
-    def __getattr__(self, name):  # letture inoltrate all'archivio (tags_of, tags, paths_with, ...)
+    def __getattr__(self, name):  # reads forwarded to the archive (tags_of, tags, paths_with, ...)
         return getattr(self.store, name)
 
     def _do(self, fn, *args):
@@ -32,7 +33,7 @@ class Tags(QObject):
         return FAVORITE in self.store.tags_of(path)
 
     def toggle_favorite(self, paths) -> bool:
-        """Aggiunge le foto ai Preferiti, o le toglie se lo sono già tutte. True se ora sono preferite."""
+        """Adds the photos to Favorites, or removes them if they all are already. True if they now are."""
         paths = list(paths)
         if not paths:
             return False
@@ -65,7 +66,7 @@ class Tags(QObject):
 
 
 class FlowLayout(QLayout):
-    """Dispone i widget in righe che vanno a capo."""
+    """Lays out the widgets in rows that wrap."""
 
     def __init__(self, parent=None, spacing=8):
         super().__init__(parent)
@@ -129,7 +130,7 @@ def _clear(layout):
 
 
 class TagPanel(QWidget):
-    """Mostra e modifica le etichette delle foto indicate con set_paths()."""
+    """Shows and edits the tags of the photos given with set_paths()."""
 
     def __init__(self, tags: Tags, parent=None):
         super().__init__(parent)
@@ -141,16 +142,16 @@ class TagPanel(QWidget):
         self.current = QWidget()
         self.current_l = FlowLayout(self.current)
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Nuova etichetta, poi Invio")
+        self.edit.setPlaceholderText(tr("New tag, then Enter"))
         self.edit.returnPressed.connect(self._add_typed)
         self.names_model = QStringListModel(self)
         self.completer = QCompleter(self.names_model, self)
         self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.completer.setFilterMode(Qt.MatchFlag.MatchContains)
         self.edit.setCompleter(self.completer)
-        add_b = QPushButton("Aggiungi")
+        add_b = QPushButton(tr("Add"))
         add_b.clicked.connect(self._add_typed)
-        self.sugg_t = sugg_t = QLabel("Etichette usate di recente")
+        self.sugg_t = sugg_t = QLabel(tr("Recently used tags"))
         sugg_t.setObjectName("hint")
         self.sugg = QWidget()
         self.sugg_l = FlowLayout(self.sugg)
@@ -175,15 +176,15 @@ class TagPanel(QWidget):
         self.refresh()
 
     def _add_typed(self):
-        name = clean_name(self.edit.text())
+        name = typed_name(self.edit.text())
         if name and self.paths:
             self.tags.add(self.paths, name)
         self.edit.clear()
 
     def refresh(self):
         n = len(self.paths)
-        self.title.setText("Nessuna foto selezionata" if n == 0 else
-                           ("Etichette di questa foto" if n == 1 else f"Etichette di {n} foto"))
+        self.title.setText(tr("No photo selected") if n == 0 else
+                           (tr("Tags of this photo") if n == 1 else tr("Tags of {n} photos", n=n)))
         self.edit.setEnabled(n > 0)
         counts: dict[str, int] = {}
         for p in self.paths:
@@ -191,7 +192,7 @@ class TagPanel(QWidget):
                 counts[t] = counts.get(t, 0) + 1
         _clear(self.current_l)
         if n and not counts:
-            empty = QLabel("Nessuna etichetta")
+            empty = QLabel(tr("No tags"))
             empty.setObjectName("hint")
             self.current_l.addWidget(empty)
         for name in sorted(counts, key=str.casefold):
@@ -203,25 +204,26 @@ class TagPanel(QWidget):
             cl = QHBoxLayout(chip)
             cl.setContentsMargins(10, 0, 4, 0)
             cl.setSpacing(4)
-            lbl = QLabel(f"{name}  {counts[name]}/{n}" if partial else name)
+            label = tag_label(name)
+            lbl = QLabel(f"{label}  {counts[name]}/{n}" if partial else label)
             cl.addWidget(lbl)
             if partial:
                 plus = QPushButton("+")
                 plus.setObjectName("chipBtn")
-                plus.setToolTip("Aggiungi a tutte le foto selezionate")
+                plus.setToolTip(tr("Add to all the selected photos"))
                 plus.clicked.connect(lambda _=False, t=name: self.tags.add(self.paths, t))
                 cl.addWidget(plus)
             x = QPushButton("✕")
             x.setObjectName("chipBtn")
-            x.setToolTip("Togli l'etichetta")
+            x.setToolTip(tr("Remove the tag"))
             x.clicked.connect(lambda _=False, t=name: self.tags.remove(self.paths, t))
             cl.addWidget(x)
             self.current_l.addWidget(chip)
-        self.names_model.setStringList(self.tags.all_names())
+        self.names_model.setStringList([tag_label(name) for name in self.tags.all_names()])
         _clear(self.sugg_l)
         used = sorted(self.tags.tags(), key=lambda x: -x[1])
         for name, _ in [u for u in used if counts.get(u[0], 0) < n][:16]:
-            b = QPushButton(name)
+            b = QPushButton(tag_label(name))
             b.setObjectName("suggestion")
             b.setEnabled(n > 0)
             b.clicked.connect(lambda _=False, t=name: self.tags.add(self.paths, t))
@@ -236,11 +238,11 @@ class TagPanel(QWidget):
 class TagDialog(QDialog):
     def __init__(self, tags: Tags, paths: list[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Etichette")
+        self.setWindowTitle(tr("Tags"))
         self.resize(460, 300)
         self.panel = TagPanel(tags)
         self.panel.set_paths(paths)
-        close = QPushButton("Chiudi")
+        close = QPushButton(tr("Close"))
         close.setObjectName("primary")
         close.clicked.connect(self.accept)
         scroll = QScrollArea()
@@ -263,7 +265,7 @@ def tag_summary(names: list[str]) -> str:
 
 
 class TagPhotosDialog(QDialog):
-    """Griglia di foto con il pannello etichette a fianco: si seleziona e si etichetta."""
+    """Photo grid with the tag panel beside it: select and tag."""
 
     def __init__(self, tags: Tags, provider, entries, title: str, parent=None):
         super().__init__(parent)
@@ -278,15 +280,15 @@ class TagPhotosDialog(QDialog):
         self.panel = TagPanel(tags)
         self.grid.selectionModel().selectionChanged.connect(
             lambda *_: self.panel.set_paths([e.path for e in self.grid.selected_entries()]))
-        hint = QLabel("Seleziona una o più foto (Ctrl/⌘ o Maiusc + clic, Ctrl/⌘+A per tutte) e "
-                      "aggiungi le etichette nel pannello a destra.")
+        hint = QLabel(tr("Select one or more photos (Ctrl/⌘ or Shift + click, Ctrl/⌘+A for all) and add the tags "
+                         "in the panel on the right."))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
-        all_b = QPushButton("Seleziona tutte")
+        all_b = QPushButton(tr("Select all"))
         all_b.clicked.connect(self.grid.selectAll)
-        untagged_b = QPushButton("Seleziona quelle senza etichetta")
+        untagged_b = QPushButton(tr("Select the untagged ones"))
         untagged_b.clicked.connect(self._select_untagged)
-        ok = QPushButton("Fatto")
+        ok = QPushButton(tr("Done"))
         ok.setObjectName("primary")
         ok.clicked.connect(self.accept)
         side = QWidget()

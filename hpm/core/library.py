@@ -1,5 +1,5 @@
-"""Indice della libreria: elenca le foto di una cartella con la loro data, usando una cache
-SQLite così le aperture successive sono immediate."""
+"""Library index: lists the photos in a folder with their date, using an SQLite cache so that
+later openings are immediate."""
 from __future__ import annotations
 
 import os
@@ -37,9 +37,9 @@ class DateCache:
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(db_path, check_same_thread=False)
-        # la data di scatto si salva com'è (testo ISO, senza fuso): un timestamp sposterebbe di
-        # un'ora gli orari che non esistono nel giorno del cambio dell'ora (02:30 -> 03:30).
-        # La vecchia tabella «dates» (con il timestamp) è solo una cache: si butta.
+        # the shooting date is saved as it is (ISO text, no time zone): a timestamp would shift by an hour
+        # the times that don't exist on the day the clocks change (02:30 -> 03:30).
+        # The old “dates” table (with the timestamp) is only a cache: it is dropped.
         self._db.executescript("""
             DROP TABLE IF EXISTS dates;
             CREATE TABLE IF NOT EXISTS shot_dates (path TEXT PRIMARY KEY, mtime REAL, size INTEGER,
@@ -60,7 +60,7 @@ class DateCache:
             try:
                 out[p] = (m, s, datetime.fromisoformat(t))
             except (TypeError, ValueError):
-                pass  # riga illeggibile: la data si rilegge dal file
+                pass  # unreadable row: the date is read again from the file
         return out
 
     def store(self, rows: list[tuple[str, float, int, str]]):
@@ -77,9 +77,9 @@ class DateCache:
             self._db.executemany("DELETE FROM shot_dates WHERE path = ?", [(p,) for p in paths])
             self._db.commit()
 
-    # --- file dell'ultima apertura (per segnalare quelli nuovi e quelli mancanti) ---
+    # --- files of the last opening (to report new and missing ones) ---
     def last_seen(self, root: str) -> dict[str, str] | None:
-        """{chiave: percorso} dei file visti l'ultima volta sotto `root`; None se è la prima."""
+        """{key: path} of the files seen last time under `root`; None if it's the first time."""
         r = path_key(root)
         with self._lock:
             if not self._db.execute("SELECT 1 FROM seen_roots WHERE root = ?", (r,)).fetchone():
@@ -102,8 +102,8 @@ class DateCache:
 
 
 def changes_since(seen: dict[str, str], paths: list[str], unreadable=()) -> tuple[list[str], list[str]]:
-    """(nuovi, mancanti) rispetto ai file dell'ultima apertura. I file nelle cartelle che questa
-    volta non si sono potute leggere (`unreadable`) non sono mancanti: non si sa."""
+    """(new, missing) compared with the files of the last opening. Files in folders that couldn't be
+    read this time (`unreadable`) are not missing: we can't know."""
     now = {path_key(p): p for p in paths}
     new = [p for k, p in now.items() if k not in seen]
     missing = [p for k, p in seen.items() if k not in now and not any(inside(p, d) for d in unreadable)]
@@ -114,7 +114,7 @@ def scan_library(root: str, cache: DateCache | None = None,
                  progress: Callable[[int, int], None] | None = None,
                  cancelled: Callable[[], bool] | None = None,
                  errors: list | None = None) -> list[Entry]:
-    """Tutte le foto/video sotto `root`, dalla più recente. Le cartelle illeggibili vanno in `errors`."""
+    """All the photos/videos under `root`, most recent first. Unreadable folders go in `errors`."""
     root = os.path.abspath(root)
     files: list[tuple[str, float, int]] = []
     for p in iter_media(root, errors=errors):
@@ -145,13 +145,13 @@ def scan_library(root: str, cache: DateCache | None = None,
             progress(i + 1, len(files))
     if cache:
         cache.store(fresh)
-        cache.forget(list(known))  # file spariti
+        cache.forget(list(known))  # files that are gone
     entries.sort(key=lambda e: (e.date, e.name), reverse=True)
     return entries
 
 
 def group_by_month(entries: list[Entry]) -> dict[int, dict[int, list[Entry]]]:
-    """{anno: {mese: [voci]}} mantenendo l'ordine delle voci."""
+    """{year: {month: [entries]}} keeping the order of the entries."""
     out: dict[int, dict[int, list[Entry]]] = {}
     for e in entries:
         out.setdefault(e.date.year, {}).setdefault(e.date.month, []).append(e)

@@ -1,5 +1,5 @@
-"""Test delle correzioni ad alta priorità: #3 (Private con maiuscole), #4 (immagini uniformi
-nei doppioni), #6 (cache delle miniature in byte)."""
+"""Tests of the high-priority fixes: #3 (Private with other case), #4 (uniform images among
+duplicates), #6 (thumbnail cache in bytes)."""
 
 import os
 import shutil
@@ -16,7 +16,7 @@ from hpm.core.private import is_private, make_private
 
 mac_or_win = pytest.mark.skipif(
     sys.platform not in ("darwin", "win32"),
-    reason="file system che non distingue le maiuscole",
+    reason="case-insensitive file system",
 )
 
 
@@ -45,7 +45,7 @@ def test_existing_capitalized_private_folder_stays_private(tmp_path):
     found = [e.path for e in scan_library(str(root))]
     assert len(found) == 1
     assert is_private(found[0], str(root))
-    # Organizza (origine = libreria) la esclude come fa l'app
+    # Organize (source = library) excludes it as the app does
     items = organizer.scan(
         str(root),
         True,
@@ -61,7 +61,7 @@ def test_existing_capitalized_private_folder_stays_private(tmp_path):
 
 def _flat(path, color, size=(240, 180), noise=0):
     img = Image.new("RGB", size, color)
-    if noise:  # un leggero rumore: la foto resta quasi uniforme
+    if noise:  # slight noise: the photo stays almost uniform
         import random
 
         rnd = random.Random(color[0])
@@ -91,18 +91,18 @@ def test_identical_means_byte_identical(make_photo, tmp_path):
     b = str(tmp_path / "src" / "b.jpg")
     shutil.copy(a, b)
     c = str(tmp_path / "src" / "c.jpg")
-    Image.open(a).save(c, quality=80)  # stessa immagine, file diverso
-    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["identiche"])
+    Image.open(a).save(c, quality=80)  # same image, different file
+    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["identical"])
     assert [sorted(g) for g in groups] == [[0, 1]]
-    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["molto simili"])
+    groups = duplicates.group_similar([a, b, c], duplicates.SENSITIVITY["very similar"])
     assert [sorted(g) for g in groups] == [[0, 1, 2]]
 
 
 def test_uniform_copies_still_found_as_identical(tmp_path):
     a = _flat(tmp_path / "nera.jpg", (0, 0, 0))
-    b = str(tmp_path / "nera copia.jpg")
+    b = str(tmp_path / "black copy.jpg")
     shutil.copy(a, b)
-    assert duplicates.group_similar([a, b], duplicates.SENSITIVITY["simili"]) == [
+    assert duplicates.group_similar([a, b], duplicates.SENSITIVITY["similar"]) == [
         [0, 1]
     ]
 

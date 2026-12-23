@@ -20,7 +20,7 @@ def make_photo(tmp_path):
         folder = folder or tmp_path / "src"
         folder.mkdir(parents=True, exist_ok=True)
         img = Image.new("RGB", size, color)
-        if pattern:  # mezza immagine diversa: dHash non banale
+        if pattern:  # half of the image is different: non-trivial dHash
             for x in range(size[0] // 2):
                 for y in range(size[1]):
                     img.putpixel((x, y), (255 - color[0], 255 - color[1], 255 - color[2]))
@@ -33,8 +33,8 @@ def make_photo(tmp_path):
 
 @pytest.fixture(scope="session")
 def qapp():
-    """Una sola QApplication per tutti i test che usano Qt (i widget non funzionano con una
-    QGuiApplication creata prima)."""
+    """A single QApplication for all the tests that use Qt (widgets don't work with a
+    QGuiApplication created earlier)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])

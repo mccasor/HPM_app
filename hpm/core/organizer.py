@@ -1,4 +1,4 @@
-"""Analisi della cartella di origine, piano di spostamento e sua esecuzione."""
+"""Analysis of the source folder, move plan and its execution."""
 from __future__ import annotations
 
 import os
@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
+from ..i18n import tr
 from . import duplicates, naming
+from .tags import tag_label
 from .fsutil import compare_key, inside, same_path, transfer, trash
 from .media import image_size, is_video, iter_media, media_date
 
-Progress = Callable[[str, int, int], None]  # (fase, fatti, totale)
+Progress = Callable[[str, int, int], None]  # (phase, done, total)
 
-# file accessori che accompagnano una foto: le modifiche di Foto (.aae) e i metadati XMP
+# companion files of a photo: edits made in Photos (.aae) and XMP metadata
 SIDECAR_EXTS = (".aae", ".xmp")
 
 
@@ -40,21 +42,21 @@ class Options:
     folder_template: str = naming.DEFAULT_FOLDER_TEMPLATE
     name_template: str = naming.DEFAULT_NAME_TEMPLATE
     recursive: bool = True
-    copy: bool = False                    # False = sposta
+    copy: bool = False                    # False = move
     find_duplicates: bool = True
-    threshold: int = duplicates.SENSITIVITY["molto simili"]
+    threshold: int = duplicates.SENSITIVITY["very similar"]
     compare_destination: bool = False
-    trash_rejected: bool = False          # False = i file scartati restano dove sono
-    # etichette (segnaposto {etichetta})
+    trash_rejected: bool = False          # False = the discarded files stay where they are
+    # tags ({tag} placeholder)
     tag_lookup: Callable[[str], list[str]] | None = None
-    untagged_folder: str = "Senza etichetta"  # le foto con più etichette vanno nella prima inserita
-    exclude: tuple[str, ...] = ()         # cartelle da non toccare né mostrare (es. le foto private)
+    untagged_folder: str = ""  # "" = the default name; photos with several tags go in the first one added
+    exclude: tuple[str, ...] = ()         # folders not to touch nor show (e.g. the private photos)
 
 
 @dataclass
 class Analysis:
-    items: list[MediaItem]                         # file da importare (origine)
-    groups: list[list[MediaItem]] = field(default_factory=list)  # gruppi di doppioni/simili
+    items: list[MediaItem]                         # files to import (source)
+    groups: list[list[MediaItem]] = field(default_factory=list)  # groups of duplicates/similar photos
 
 
 @dataclass
@@ -62,7 +64,7 @@ class Assignment:
     item: MediaItem
     target: str
     tag: str = ""
-    sidecars: list[tuple[str, str]] = field(default_factory=list)  # (accessorio, sua destinazione)
+    sidecars: list[tuple[str, str]] = field(default_factory=list)  # (companion file, its destination)
 
 
 @dataclass
@@ -92,11 +94,11 @@ def scan(root: str, recursive: bool, in_dest: bool, skip: str | None, progress: 
 def analyze(opts: Options, progress: Progress | None = None,
             cancelled: Callable[[], bool] | None = None) -> Analysis:
     if not os.path.isdir(opts.source):
-        raise ValueError("La cartella di origine non esiste")
-    # se la destinazione è dentro l'origine non bisogna rimescolare i file già organizzati
+        raise ValueError(tr("The source folder doesn't exist"))
+    # if the destination is inside the source, files already organized must not be shuffled again
     skip = opts.destination if (inside(opts.destination, opts.source)
                                 and not same_path(opts.destination, opts.source)) else None
-    items = scan(opts.source, opts.recursive, False, skip, progress, cancelled, "Lettura delle date",
+    items = scan(opts.source, opts.recursive, False, skip, progress, cancelled, tr("Reading dates"),
                   opts.exclude)
     analysis = Analysis(items)
     if not opts.find_duplicates or not items:
@@ -106,18 +108,18 @@ def analyze(opts: Options, progress: Progress | None = None,
     if opts.compare_destination and os.path.isdir(opts.destination) and not same_path(
             opts.destination, opts.source):
         pool += scan(opts.destination, True, True, None, progress, cancelled,
-                      "Lettura della destinazione", opts.exclude)
+                      tr("Reading the destination"), opts.exclude)
 
     groups = duplicates.group_similar(
         [it.path for it in pool], opts.threshold,
-        progress=(lambda d, t: progress("Ricerca dei doppioni", d, t)) if progress else None,
+        progress=(lambda d, t: progress(tr("Looking for duplicates"), d, t)) if progress else None,
         cancelled=cancelled)
     if cancelled and cancelled():
         raise Cancelled()
     for g in groups:
         members = [pool[i] for i in g]
         if all(m.in_destination for m in members):
-            continue  # doppioni già presenti solo nella destinazione: non li tocchiamo
+            continue  # duplicates that are only in the destination: we don't touch them
         for m in members:
             m.pixels = image_size(m.path)
         members.sort(key=lambda m: (m.in_destination is False, m.date, m.name))
@@ -126,8 +128,8 @@ def analyze(opts: Options, progress: Progress | None = None,
 
 
 def default_keep(group: list[MediaItem]) -> set[str]:
-    """Di default si tiene la versione migliore (più pixel, poi più pesante); se una copia
-    è già nella destinazione si tiene quella."""
+    """By default the best version is kept (more pixels, then larger); if a copy is already in the
+    destination, that one is kept."""
     in_dest = [m for m in group if m.in_destination]
     if in_dest:
         return {in_dest[0].path}
@@ -137,8 +139,8 @@ def default_keep(group: list[MediaItem]) -> set[str]:
 
 
 def _shots(items: list[MediaItem]) -> list[list[MediaItem]]:
-    """Raggruppa i file della stessa cartella con lo stesso nome base: le Live Photo (HEIC/JPG +
-    MOV) o RAW+JPEG sono un unico scatto e devono ricevere lo stesso nome. Prima la foto."""
+    """Groups files in the same folder with the same base name: Live Photos (HEIC/JPG + MOV) or
+    RAW+JPEG are a single shot and must get the same name. The photo comes first."""
     by_stem: dict[tuple[str, str], list[MediaItem]] = {}
     for it in items:
         key = (compare_key(os.path.dirname(it.path)), os.path.splitext(it.name)[0].casefold())
@@ -146,8 +148,8 @@ def _shots(items: list[MediaItem]) -> list[list[MediaItem]]:
     shots = []
     for group in by_stem.values():
         group.sort(key=lambda it: (is_video(it.path), it.name.casefold()))
-        # due file con la stessa estensione (es. IMG_1.JPG e IMG_1.jpg su un disco che distingue
-        # le maiuscole) non possono avere lo stesso nome: il secondo diventa uno scatto a sé
+        # two files with the same extension (e.g. IMG_1.JPG and IMG_1.jpg on a case-sensitive drive)
+        # can't have the same name: the second one becomes a shot of its own
         by_ext: list[list[MediaItem]] = []
         for it in group:
             ext = os.path.splitext(it.name)[1].lower()
@@ -162,8 +164,8 @@ def _shots(items: list[MediaItem]) -> list[list[MediaItem]]:
 
 
 def _sidecars(item: MediaItem, listing: dict[str, dict[str, str]]) -> list[tuple[str, str]]:
-    """Accessori di `item` nella sua cartella: (percorso, suffisso da mettere dopo il nuovo nome
-    base). Riconosce `IMG_1.aae`, `IMG_1.xmp` e `IMG_1.jpg.xmp`."""
+    """Companion files of `item` in its folder: (path, suffix to put after the new base name).
+    Recognizes `IMG_1.aae`, `IMG_1.xmp` and `IMG_1.jpg.xmp`."""
     folder = os.path.dirname(item.path)
     if folder not in listing:
         try:
@@ -187,9 +189,9 @@ def _is_free(target: str, taken: set[str], reuse: str | None) -> bool:
 
 
 def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
-    """Calcola il percorso di arrivo di ogni file evitando collisioni con file esistenti
-    e tra file dello stesso piano. I file di uno stesso scatto (stesso nome base nella stessa
-    cartella) ricevono lo stesso nome con un contatore comune, e i loro accessori li seguono."""
+    """Computes the target path of each file avoiding collisions with existing files and between
+    files of the same plan. The files of one shot (same base name in the same folder) get the same name
+    with a shared counter, and their companion files follow them."""
     naming.validate(opts.name_template, allow_slash=False)
     if opts.folder_template.strip():
         naming.validate(opts.folder_template, allow_slash=True)
@@ -199,12 +201,12 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     counter_always = naming.uses_counter(opts.name_template)
     by_tag = naming.uses_tag(opts.folder_template, opts.name_template)
     for shot in sorted(_shots(items), key=lambda g: (g[0].date, g[0].name)):
-        lead = shot[0]  # data, cartella ed etichetta dello scatto sono quelle della foto
+        lead = shot[0]  # date, folder and tag of the shot are those of the photo
         tag = ""
         if by_tag:
-            # una sola cartella (la prima etichetta inserita): l'app la mostra sotto tutte le sue etichette
+            # one folder only (the first tag added): the app shows it under all its tags
             tags = list(opts.tag_lookup(lead.path)) if opts.tag_lookup else []
-            tag = tags[0] if tags else (opts.untagged_folder or "Senza etichetta")
+            tag = tag_label(tags[0]) if tags else (opts.untagged_folder or tr("Untagged"))
         rel = naming.folder_for(opts.folder_template, lead.date, lead.name, tag)
         folder = os.path.join(opts.destination, *rel.split("/")) if rel else opts.destination
         extras = {}
@@ -244,10 +246,10 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 os.makedirs(os.path.dirname(a.target), exist_ok=True)
                 transfer(a.item.path, a.target, opts.copy)
             res.done.append(a)
-        except Exception as e:  # noqa: BLE001 - mostriamo l'errore all'utente
+        except Exception as e:  # noqa: BLE001 - the error is shown to the user
             res.errors.append((a.item.path, str(e)))
         else:
-            for src, dst in a.sidecars:  # gli accessori seguono il file (un loro errore non lo annulla)
+            for src, dst in a.sidecars:  # companion files follow the file (an error on them doesn't undo it)
                 if same_path(src, dst):
                     continue
                 try:
@@ -256,11 +258,11 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                     res.errors.append((src, str(e)))
         done += 1
         if progress:
-            progress("Copia dei file" if opts.copy else "Spostamento dei file", done, total)
+            progress(tr("Copying files") if opts.copy else tr("Moving files"), done, total)
     if not opts.trash_rejected:
-        res.rejected = list(rejected)  # restano dove sono
+        res.rejected = list(rejected)  # they stay where they are
     else:
-        # in res.rejected solo quelli finiti davvero nel Cestino (nessuno se si annulla prima)
+        # res.rejected only has those that really ended up in the trash (none if cancelled before)
         for p in rejected:
             if cancelled and cancelled():
                 break
@@ -271,5 +273,5 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 res.errors.append((p, str(e)))
             done += 1
             if progress:
-                progress("Spostamento nel Cestino", done, total)
+                progress(tr("Moving to the trash"), done, total)
     return res

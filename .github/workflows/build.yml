@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # per creare la release e allegare i file
+  contents: write   # to create the release and attach the files
 
 jobs:
   build:
@@ -15,33 +15,33 @@ jobs:
       matrix:
         include:
           - os: windows-latest   # HomePhotoManager.exe
-          - os: macos-latest     # .dmg per Mac Apple Silicon (M1/M2/M3/M4)
-          - os: macos-15-intel   # .dmg per Mac Intel
+          - os: macos-latest     # .dmg for Apple Silicon Macs (M1/M2/M3/M4)
+          - os: macos-15-intel   # .dmg for Intel Macs
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0        # servono i tag per la versione
+          fetch-depth: 0        # tags are needed for the version
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - name: Dipendenze
-        # su macOS scarica i pacchetti compatibili con MIN_MACOS (hpm/__init__.py)
+      - name: Dependencies
+        # on macOS it downloads the packages compatible with MIN_MACOS (hpm/__init__.py)
         run: python tools/install_deps.py
-      - name: Cache dei modelli dei volti
+      - name: Face model cache
         uses: actions/cache@v4
         with:
           path: models/*.onnx
           key: models-${{ hashFiles('tools/fetch_models.py') }}
-      - name: Modelli dei volti
+      - name: Face models
         run: python tools/fetch_models.py
       - name: Test
         run: python -m pytest -q
       - name: Build
         run: python tools/build.py
-      - name: Controllo dell'app impacchettata
+      - name: Check the packaged app
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -63,7 +63,7 @@ jobs:
             dist/*.dmg
 
   release:
-    # un solo job crea la release (note comprese) con i file di tutte le build
+    # a single job creates the release (notes included) with the files of all the builds
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -72,10 +72,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Pubblica la release
+      - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          # note della versione dai commit; l'app le mostra nella finestra dell'aggiornamento
+          # release notes from the commits; the app shows them in the update window
           generate_release_notes: true
           files: |
             dist/*.exe

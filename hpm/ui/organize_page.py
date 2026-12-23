@@ -1,4 +1,4 @@
-"""Pagina Organizza: origine, destinazione, nomi, doppioni e avvio."""
+"""Organize page: source, destination, names, duplicates and start."""
 from __future__ import annotations
 
 import os
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QPushButton, QRadioButton, QScrollArea, QToolButton, QVBoxLayout,
                                QWidget)
 
+from ..i18n import tr, trn
 from ..core import duplicates, naming, organizer
 from .duplicates_dialog import DuplicatesDialog
 from .tags_ui import TagPhotosDialog, Tags
@@ -17,15 +18,16 @@ from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .widgets import ProgressBar, run_modal
 
-SENSITIVITY_LABELS = [
-    ("Solo identiche", duplicates.SENSITIVITY["identiche"]),
-    ("Molto simili (consigliato)", duplicates.SENSITIVITY["molto simili"]),
-    ("Simili (anche ritagli/ritocchi leggeri)", duplicates.SENSITIVITY["simili"]),
-]
+def sensitivity_labels() -> list[tuple[str, int]]:
+    return [
+        (tr("Identical only"), duplicates.SENSITIVITY["identical"]),
+        (tr("Very similar (recommended)"), duplicates.SENSITIVITY["very similar"]),
+        (tr("Similar (light crops/edits too)"), duplicates.SENSITIVITY["similar"]),
+    ]
 
 
 def disclosure(text: str, target: QWidget) -> QToolButton:
-    """Link «▸ testo» che mostra o nasconde `target` (spiegazioni lunghe chiuse di default)."""
+    """“▸ text” link that shows or hides `target` (long explanations closed by default)."""
     b = QToolButton()
     b.setObjectName("disclosure")
     b.setCheckable(True)
@@ -47,9 +49,9 @@ class FolderField(QWidget):
         super().__init__(parent)
         self.title = title
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Nessuna cartella")
+        self.edit.setPlaceholderText(tr("No folder"))
         self.edit.textChanged.connect(self.changed)
-        b = QPushButton("Sfoglia…")
+        b = QPushButton(tr("Browse…"))
         b.clicked.connect(self.browse)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -70,7 +72,7 @@ class FolderField(QWidget):
 
 class OrganizePage(QWidget):
     status = Signal(str)
-    organized = Signal(str, str)  # cartelle di origine e di destinazione, a lavoro finito
+    organized = Signal(str, str)  # source and destination folders, when the work is done
 
     def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, faces=None, parent=None):
         super().__init__(parent)
@@ -81,62 +83,65 @@ class OrganizePage(QWidget):
         self.task: Task | None = None
         self.analysis: organizer.Analysis | None = None
 
-        # cartelle
-        self.source = FolderField("Cartella con le foto da organizzare")
-        self.dest = FolderField("Cartella di destinazione")
-        self.recursive = QCheckBox("Includi le sottocartelle")
-        folders = QGroupBox("1 · Cartelle")
+        # folders
+        self.source = FolderField(tr("Folder with the photos to organize"))
+        self.dest = FolderField(tr("Destination folder"))
+        self.recursive = QCheckBox(tr("Include subfolders"))
+        folders = QGroupBox(tr("1 · Folders"))
         fl = QFormLayout(folders)
-        fl.addRow("Prendi le foto da", self.source)
+        fl.addRow(tr("Take the photos from"), self.source)
         fl.addRow("", self.recursive)
-        fl.addRow("Salvale in", self.dest)
+        fl.addRow(tr("Save them in"), self.dest)
 
-        # nomi
+        # names
         self.folder_tpl = QComboBox()
         self.folder_tpl.setEditable(True)
-        self.folder_tpl.addItems(["{anno}/{mese_nome}", "{anno}/{etichetta}", "{anno}/{mese_nome}/{etichetta}",
-                                  "{anno}/{mese}-{mese_nome}", "{anno}/{mese}", "{anno}", "{anno}-{mese}", ""])
+        self.folder_tpl.addItems([naming.localize(t) for t in (
+            "{year}/{month_name}", "{year}/{tag}", "{year}/{month_name}/{tag}",
+            "{year}/{month}-{month_name}", "{year}/{month}", "{year}", "{year}-{month}", "")])
         self.name_tpl = QComboBox()
         self.name_tpl.setEditable(True)
-        self.name_tpl.addItems(["{mese_nome}_{anno}", "{anno}-{mese}-{giorno}_{ora}{minuto}{secondo}",
-                                "{anno}{mese}{giorno}_{n}", "{nome}", "{mese_nome}_{anno}_{nome}"])
-        tokens = "  ".join(f"<code>{{{k}}}</code> {v}" for k, v in naming.TOKENS.items())
-        help_l = QLabel(f"Segnaposto: {tokens}<br>Se nel nome manca <code>{{n}}</code>, ai doppioni di "
-                        "nome si aggiunge _1, _2… Il modello cartelle vuoto salva tutto nella destinazione.")
+        self.name_tpl.addItems([naming.localize(t) for t in (
+            "{month_name}_{year}", "{year}-{month}-{day}_{hour}{minute}{second}",
+            "{year}{month}{day}_{n}", "{name}", "{month_name}_{year}_{name}")])
+        tokens = "  ".join(f"<code>{{{k}}}</code> {v}" for k, v in naming.tokens().items())
+        help_l = QLabel(tr("Placeholders: {tokens}<br>If <code>{{n}}</code> is missing from the name, files with "
+                           "the same name get _1, _2… An empty folder template saves everything in the "
+                           "destination.", tokens=tokens))
         help_l.setWordWrap(True)
         help_l.setObjectName("hint")
         help_l.hide()
-        help_toggle = disclosure("Segnaposto disponibili", help_l)
+        help_toggle = disclosure(tr("Available placeholders"), help_l)
         self.preview = QLabel()
         self.preview.setObjectName("preview")
         self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        names = QGroupBox("2 · Nomi dei nuovi file")
+        names = QGroupBox(tr("2 · Names of the new files"))
         names_l = QVBoxLayout(names)
         nl = QFormLayout()
-        nl.addRow("Sottocartelle", self.folder_tpl)
-        nl.addRow("Nome del file", self.name_tpl)
-        nl.addRow("Esempio", self.preview)
+        nl.addRow(tr("Subfolders"), self.folder_tpl)
+        nl.addRow(tr("File name"), self.name_tpl)
+        nl.addRow(tr("Example"), self.preview)
         names_l.addLayout(nl)
         names_l.addWidget(help_toggle)
         names_l.addWidget(help_l)
 
-        # etichette
+        # tags
         self.untagged = QLineEdit()
-        self.untagged.setPlaceholderText("Senza etichetta")
-        self.tag_btn = QPushButton("Etichetta le foto da organizzare…")
+        self.untagged.setPlaceholderText(tr("Untagged"))
+        self.tag_btn = QPushButton(tr("Tag the photos to organize…"))
         self.tag_btn.clicked.connect(self.tag_source)
-        tag_hint = QLabel("Usa <code>{etichetta}</code> nel modello (es. <code>{anno}/{etichetta}</code>) per "
-                          "organizzare per etichetta. Una foto con più etichette va solo nella cartella della "
-                          "<b>prima etichetta inserita</b> (nessuna copia), ma nella Libreria compare sotto "
-                          "tutte le sue etichette. Le etichette si assegnano qui oppure nella Libreria.")
+        tag_hint = QLabel(tr("Use <code>{tag}</code> in the template (e.g. <code>{year}/{tag}</code>) to "
+                             "organize by tag. A photo with several tags only goes in the folder of the <b>first "
+                             "tag added</b> (no copies), but in the Library it appears under all its tags. Tags "
+                             "are assigned here or in the Library."))
         tag_hint.setObjectName("hint")
         tag_hint.setWordWrap(True)
         tag_hint.hide()
-        tag_toggle = disclosure("Come funziona", tag_hint)
-        self.tags_box = QGroupBox("Etichette")
+        tag_toggle = disclosure(tr("How it works"), tag_hint)
+        self.tags_box = QGroupBox(tr("Tags"))
         box_l = QVBoxLayout(self.tags_box)
         tl = QFormLayout()
-        tl.addRow("Foto senza etichetta in", self.untagged)
+        tl.addRow(tr("Untagged photos in"), self.untagged)
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.tag_btn)
         btn_row.addStretch(1)
@@ -145,41 +150,41 @@ class OrganizePage(QWidget):
         box_l.addWidget(tag_toggle)
         box_l.addWidget(tag_hint)
 
-        # azione e doppioni
-        self.move_rb = QRadioButton("Sposta i file")
-        self.copy_rb = QRadioButton("Copia i file (gli originali restano)")
+        # operation and duplicates
+        self.move_rb = QRadioButton(tr("Move the files"))
+        self.copy_rb = QRadioButton(tr("Copy the files (the originals stay)"))
         mode = QButtonGroup(self)
         mode.addButton(self.move_rb)
         mode.addButton(self.copy_rb)
-        self.find_dups = QCheckBox("Cerca foto doppie o simili e fammi scegliere quali tenere")
+        self.find_dups = QCheckBox(tr("Look for duplicate or similar photos and let me choose which to keep"))
         self.sensitivity = QComboBox()
-        for text, _ in SENSITIVITY_LABELS:
+        for text, _ in sensitivity_labels():
             self.sensitivity.addItem(text)
-        self.compare_dest = QCheckBox("Confronta anche con le foto già presenti nella destinazione")
-        self.find_faces = QCheckBox("Riconosci i volti: le persone note diventano etichette, quelle nuove "
-                                    "compaiono in Persone da identificare")
+        self.compare_dest = QCheckBox(tr("Also compare with the photos already in the destination"))
+        self.find_faces = QCheckBox(tr("Recognize faces: known people become tags, new ones appear in People, to "
+                                       "be identified"))
         self.find_faces.setEnabled(bool(faces and faces.available()))
         self.rejected_action = QComboBox()
-        self.rejected_action.addItems(["Lasciali dove sono (non vengono toccati)", "Spostali nel Cestino"])
-        actions = QGroupBox("3 · Operazione e doppioni")
+        self.rejected_action.addItems([tr("Leave them where they are (they are not touched)"), tr("Move them to the trash")])
+        actions = QGroupBox(tr("3 · Operation and duplicates"))
         al = QFormLayout(actions)
         row = QHBoxLayout()
         row.addWidget(self.move_rb)
         row.addWidget(self.copy_rb)
         row.addStretch(1)
-        al.addRow("Operazione", row)
+        al.addRow(tr("Operation"), row)
         al.addRow("", self.find_faces)
         al.addRow("", self.find_dups)
-        al.addRow("Somiglianza", self.sensitivity)
+        al.addRow(tr("Similarity"), self.sensitivity)
         al.addRow("", self.compare_dest)
-        al.addRow("File non tenuti", self.rejected_action)
+        al.addRow(tr("Files not kept"), self.rejected_action)
 
-        # avvio
-        self.go = QPushButton("Analizza e organizza")
+        # start
+        self.go = QPushButton(tr("Analyze and organize"))
         self.go.setObjectName("primary")
         self.go.setMinimumWidth(220)
         self.go.clicked.connect(self.start)
-        self.cancel_btn = QPushButton("Annulla")
+        self.cancel_btn = QPushButton(tr("Cancel"))
         self.cancel_btn.clicked.connect(self.cancel)
         self.cancel_btn.hide()
         self.progress = ProgressBar()
@@ -188,7 +193,7 @@ class OrganizePage(QWidget):
         self.phase.setObjectName("hint")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setPlaceholderText("Qui comparirà il resoconto delle operazioni.")
+        self.log.setPlaceholderText(tr("The report of the operations will appear here."))
         self.log.setMinimumHeight(140)
         run_row = QHBoxLayout()
         run_row.setSpacing(8)
@@ -197,10 +202,10 @@ class OrganizePage(QWidget):
         run_row.addWidget(self.progress, 3)
         run_row.addStretch(1)
 
-        title = QLabel("Organizza le foto")
+        title = QLabel(tr("Organize the photos"))
         title.setObjectName("pageTitle")
-        sub = QLabel("Ricava la data di scatto (EXIF, metadati video, nome del file o data del file), "
-                     "crea le cartelle e rinomina i file senza mai sovrascrivere nulla.")
+        sub = QLabel(tr("Finds the shooting date (EXIF, video metadata, file name or file date), creates the "
+                        "folders and renames the files without ever overwriting anything."))
         sub.setObjectName("hint")
         sub.setWordWrap(True)
 
@@ -218,7 +223,7 @@ class OrganizePage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(inner)
 
-        # barra in basso sempre visibile: riepilogo, avvio e avanzamento
+        # bar at the bottom, always visible: summary, start and progress
         self.summary = QLabel()
         self.summary.setObjectName("hint")
         run_bar = QWidget()
@@ -254,14 +259,17 @@ class OrganizePage(QWidget):
         self.source.setText(s.value("org/source", ""))
         self.dest.setText(s.value("org/dest", ""))
         self.recursive.setChecked(s.value("org/recursive", True, type=bool))
-        self.folder_tpl.setCurrentText(s.value("org/folder_tpl", naming.DEFAULT_FOLDER_TEMPLATE))
-        self.name_tpl.setCurrentText(s.value("org/name_tpl", naming.DEFAULT_NAME_TEMPLATE))
+        # shown in the current language, whatever the one they were saved in
+        self.folder_tpl.setCurrentText(naming.localize(s.value("org/folder_tpl", naming.DEFAULT_FOLDER_TEMPLATE)))
+        self.name_tpl.setCurrentText(naming.localize(s.value("org/name_tpl", naming.DEFAULT_NAME_TEMPLATE)))
         (self.copy_rb if s.value("org/copy", False, type=bool) else self.move_rb).setChecked(True)
         self.find_dups.setChecked(s.value("org/find_dups", True, type=bool))
         self.sensitivity.setCurrentIndex(int(s.value("org/sensitivity", 1)))
         self.compare_dest.setChecked(s.value("org/compare_dest", True, type=bool))
         self.rejected_action.setCurrentIndex(int(s.value("org/rejected", 0)))
-        self.untagged.setText(s.value("org/untagged", "Senza etichetta"))
+        untagged = s.value("org/untagged", "")
+        # the default name, in either language, follows the language of the interface
+        self.untagged.setText(tr("Untagged") if untagged in ("", "Untagged", "Senza etichetta") else untagged)
         self.find_faces.setChecked(s.value("org/faces", False, type=bool) and self.find_faces.isEnabled())
 
     def _save_settings(self):
@@ -287,19 +295,23 @@ class OrganizePage(QWidget):
     def _update_summary(self):
         src, dst = self.source.text(), self.dest.text()
         if not src or not dst:
-            missing = "la cartella di origine" if not src else "la cartella di destinazione"
-            self.summary.setText(f"Per iniziare scegli {missing} nella sezione 1.")
+            self.summary.setText(tr("To start, choose the source folder in section 1.") if not src else
+                                 tr("To start, choose the destination folder in section 1."))
             return
-        verb = "Copia" if self.copy_rb.isChecked() else "Sposta"
-        extra = []
-        if self.find_dups.isChecked():
-            extra.append("cerca i doppioni")
-        if self.find_faces.isChecked():
-            extra.append("riconosce i volti")
-        tail = f", {' e '.join(extra)}" if extra else ""
-        sub = " (con le sottocartelle)" if self.recursive.isChecked() else ""
-        self.summary.setText(f"{verb} le foto da «{os.path.basename(src) or src}»{sub} a "
-                             f"«{os.path.basename(dst) or dst}»{tail}. Prima di toccare i file ti chiede conferma.")
+        dups, find_faces = self.find_dups.isChecked(), self.find_faces.isChecked()
+        extra = tr(", looks for duplicates and recognizes faces") if dups and find_faces else \
+            tr(", looks for duplicates") if dups else tr(", recognizes faces") if find_faces else ""
+        names = {
+            "source": os.path.basename(src) or src,
+            "sub": tr(" (with subfolders)") if self.recursive.isChecked() else "",
+            "dest": os.path.basename(dst) or dst,
+            "extra": extra,
+        }
+        self.summary.setText(
+            tr("Copies the photos from “{source}”{sub} to “{dest}”{extra}. "
+               "It asks for confirmation before touching the files.", **names) if self.copy_rb.isChecked() else
+            tr("Moves the photos from “{source}”{sub} to “{dest}”{extra}. "
+               "It asks for confirmation before touching the files.", **names))
 
     def _uses_tag(self) -> bool:
         return naming.uses_tag(self.folder_tpl.currentText(), self.name_tpl.currentText())
@@ -316,12 +328,14 @@ class OrganizePage(QWidget):
         except naming.TemplateError as e:
             self.preview.setText(f"<span style='color:#ff8a80'>{e}</span>")
             return False
-        folder = naming.folder_for(ftpl, dt, "IMG_4821.HEIC", "Mare")
-        first = naming.file_name(ntpl, dt, "IMG_4821.HEIC", 1 if naming.uses_counter(ntpl) else None, "Mare")
-        second = naming.file_name(ntpl, dt, "IMG_4822.HEIC", 2 if naming.uses_counter(ntpl) else 1, "Mare")
+        tag = tr("Sea")
+        folder = naming.folder_for(ftpl, dt, "IMG_4821.HEIC", tag)
+        first = naming.file_name(ntpl, dt, "IMG_4821.HEIC", 1 if naming.uses_counter(ntpl) else None, tag)
+        second = naming.file_name(ntpl, dt, "IMG_4822.HEIC", 2 if naming.uses_counter(ntpl) else 1, tag)
         prefix = f"{folder}/" if folder else ""
-        extra = " &nbsp;(con l'etichetta «Mare»)" if uses_tag else ""
-        self.preview.setText(f"<b>{prefix}{first}</b> &nbsp;·&nbsp; poi {prefix}{second}{extra}")
+        extra = tr(" &nbsp;(with the tag “Sea”)") if uses_tag else ""
+        self.preview.setText(tr("<b>{prefix}{first}</b> &nbsp;·&nbsp; then {prefix}{second}{extra}",
+                                prefix=prefix, first=first, second=second, extra=extra))
         return True
 
     def options(self) -> organizer.Options:
@@ -333,23 +347,23 @@ class OrganizePage(QWidget):
             recursive=self.recursive.isChecked(),
             copy=self.copy_rb.isChecked(),
             find_duplicates=self.find_dups.isChecked(),
-            threshold=SENSITIVITY_LABELS[self.sensitivity.currentIndex()][1],
+            threshold=sensitivity_labels()[self.sensitivity.currentIndex()][1],
             compare_destination=self.compare_dest.isChecked(),
             trash_rejected=self.rejected_action.currentIndex() == 1,
             tag_lookup=self.tags.tags_of,
-            untagged_folder=self.untagged.text().strip() or "Senza etichetta",
+            untagged_folder=self.untagged.text().strip() or tr("Untagged"),
             exclude=self._private_dirs(),
         )
 
     def _private_dirs(self) -> tuple[str, ...]:
-        """La cartella «private» della libreria non va riorganizzata né mostrata tra i doppioni."""
+        """The library's “private” folder must not be reorganized nor shown among the duplicates."""
         from ..core.private import private_dir
         root = self.settings.value("library_root", "")
         return (private_dir(root),) if root else ()
 
-    # --- flusso ---------------------------------------------------------
+    # --- flow ----------------------------------------------------------------
     def _busy(self, on: bool):
-        # durante un lavoro non se ne puo' avviare un altro: Annulla deve raggiungere quello in corso
+        # while a job is running another can't be started: Cancel must reach the running one
         self.go.setEnabled(not on)
         self.tag_btn.setEnabled(not on)
         self.cancel_btn.setVisible(on)
@@ -365,23 +379,23 @@ class OrganizePage(QWidget):
     def cancel(self):
         if self.task:
             self.task.cancel()
-            self.phase.setText("Annullamento…")
+            self.phase.setText(tr("Cancelling…"))
 
     def start(self):
         opts = self.options()
         if not os.path.isdir(opts.source):
-            QMessageBox.warning(self, "Home Photo Manager", "Scegli una cartella di origine valida.")
+            QMessageBox.warning(self, "Home Photo Manager", tr("Choose a valid source folder."))
             return
         if not opts.destination:
-            QMessageBox.warning(self, "Home Photo Manager", "Scegli la cartella di destinazione.")
+            QMessageBox.warning(self, "Home Photo Manager", tr("Choose the destination folder."))
             return
         if not self._update_preview():
-            QMessageBox.warning(self, "Home Photo Manager", "Correggi il modello del nome.")
+            QMessageBox.warning(self, "Home Photo Manager", tr("Fix the name template."))
             return
         self._save_settings()
         self.log.clear()
         self._busy(True)
-        self.phase.setText("Analisi…")
+        self.phase.setText(tr("Analyzing…"))
         self.task = Task(lambda task: organizer.analyze(opts, task.report, task.is_cancelled))
         self.task.progress.connect(self._on_progress)
         self.task.finished.connect(lambda an: self._analyzed(opts, an))
@@ -392,26 +406,26 @@ class OrganizePage(QWidget):
     def _failed(self, msg: str):
         self._busy(False)
         self.phase.setText("")
-        QMessageBox.critical(self, "Home Photo Manager", f"Si è verificato un errore:\n{msg}")
+        QMessageBox.critical(self, "Home Photo Manager", tr("An error occurred:\n{error}", error=msg))
 
     def _cancelled(self):
         self._busy(False)
-        self.phase.setText("Operazione annullata.")
+        self.phase.setText(tr("Operation cancelled."))
 
     def _analyzed(self, opts: organizer.Options, an: organizer.Analysis):
         self._busy(False)
         if not an.items:
-            self.phase.setText("Nessuna foto o video trovato nella cartella di origine.")
+            self.phase.setText(tr("No photos or videos found in the source folder."))
             return
         rejected: list[str] = []
         if an.groups:
-            self.phase.setText(f"Trovati {len(an.groups)} gruppi di doppioni: scegli cosa tenere.")
+            self.phase.setText(tr("Groups of duplicates found: {n}. Choose what to keep.", n=len(an.groups)))
             dlg = DuplicatesDialog(an.groups, self.provider, self.window())
             ok = dlg.exec() == DuplicatesDialog.DialogCode.Accepted
             rejected = dlg.rejected_paths() if ok else []
             dlg.deleteLater()
             if not ok:
-                self.phase.setText("Operazione annullata.")
+                self.phase.setText(tr("Operation cancelled."))
                 return
         rejected_set = set(rejected)
         to_import = [it for it in an.items if it.path not in rejected_set]
@@ -419,19 +433,19 @@ class OrganizePage(QWidget):
             if self.find_faces.isChecked() and self.faces else None
         if self.find_faces.isChecked() and self.faces and face_task is None:
             box = QMessageBox(QMessageBox.Icon.Warning, "Home Photo Manager",
-                              "È in corso un'analisi dei volti in Persone.", parent=self.window())
-            box.setInformativeText("Puoi continuare senza riconoscere i volti in questa operazione, "
-                                   "oppure annullare e riprovare quando l'analisi è finita.")
-            go = box.addButton("Continua senza volti", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+                              tr("A face analysis is running in People."), parent=self.window())
+            box.setInformativeText(tr("You can continue without recognizing faces in this operation, or cancel "
+                                      "and try again when the analysis has finished."))
+            go = box.addButton(tr("Continue without faces"), QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton() is not go:
-                self.phase.setText("Operazione annullata.")
+                self.phase.setText(tr("Operation cancelled."))
                 return
         if face_task is not None:
-            # prima i volti: le persone riconosciute diventano etichette usabili da {etichetta}
+            # faces first: recognized people become tags that {tag} can use
             self._busy(True)
-            self.phase.setText("Riconoscimento dei volti…")
+            self.phase.setText(tr("Recognizing faces…"))
             self.task = face_task
             self.task.always_finish = True
             self.task.progress.connect(self._on_progress)
@@ -444,27 +458,28 @@ class OrganizePage(QWidget):
 
     def _faces_done(self, task, matched, opts, to_import, rejected):
         self._busy(False)
-        self.faces.apply_matches(matched)   # i volti gia' riconosciuti restano, anche se annullato
+        self.faces.apply_matches(matched)   # the faces already recognized stay, even if cancelled
         if task.is_cancelled():
             self._cancelled()
             return
         self._continue(opts, to_import, rejected)
 
     def _continue(self, opts: organizer.Options, to_import, rejected: list[str]):
-        # dopo «Etichetta adesso» si richiede di nuovo: chi chiude il dialogo può ancora annullare
+        # after “Tag them now” it asks again: whoever closes the dialog can still cancel
         while self._uses_tag():
             untagged = sum(1 for it in to_import if not self.tags.tags_of(it.path))
             if not untagged:
                 break
-            box = QMessageBox(QMessageBox.Icon.Question, "Foto senza etichetta",
-                              f"{untagged} foto su {len(to_import)} non hanno etichette e finiranno in "
-                              f"«{opts.untagged_folder}».\nVuoi etichettarle adesso?", parent=self)
-            now = box.addButton("Etichetta adesso", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Continua così", QMessageBox.ButtonRole.DestructiveRole)
-            cancel = box.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+            box = QMessageBox(QMessageBox.Icon.Question, tr("Untagged photos"),
+                              tr("{untagged} photos out of {total} have no tags and will end up in “{folder}”.\n"
+                                 "Do you want to tag them now?",
+                                 untagged=untagged, total=len(to_import), folder=opts.untagged_folder), parent=self)
+            now = box.addButton(tr("Tag them now"), QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(tr("Continue as is"), QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton() is cancel:
-                self.phase.setText("Operazione annullata.")
+                self.phase.setText(tr("Operation cancelled."))
                 return
             if box.clickedButton() is not now:
                 break
@@ -475,19 +490,25 @@ class OrganizePage(QWidget):
             QMessageBox.warning(self, "Home Photo Manager", str(e))
             return
 
-        verb = "copiati" if opts.copy else "spostati"
-        msg = f"{len(assignments)} file verranno {verb} in:\n{opts.destination}"
+        n, folder = len(assignments), opts.destination
+        msg = trn(n, "1 file will be copied to:\n{folder}", "{n} files will be copied to:\n{folder}", folder=folder) \
+            if opts.copy else \
+            trn(n, "1 file will be moved to:\n{folder}", "{n} files will be moved to:\n{folder}", folder=folder)
         if rejected:
-            where = "spostati nel Cestino" if opts.trash_rejected else "lasciati dove sono"
-            msg += f"\n\n{len(rejected)} doppioni non tenuti verranno {where}."
-        if QMessageBox.question(self, "Confermi?", msg) != QMessageBox.StandardButton.Yes:
-            self.phase.setText("Operazione annullata.")
+            n = len(rejected)
+            msg += "\n\n" + (
+                trn(n, "1 duplicate not kept will be moved to the trash.",
+                    "{n} duplicates not kept will be moved to the trash.") if opts.trash_rejected else
+                trn(n, "1 duplicate not kept will be left where it is.",
+                    "{n} duplicates not kept will be left where they are."))
+        if QMessageBox.question(self, tr("Do you confirm?"), msg) != QMessageBox.StandardButton.Yes:
+            self.phase.setText(tr("Operation cancelled."))
             return
 
         self._busy(True)
         self.task = Task(lambda task: organizer.execute(opts, assignments, rejected, task.report,
                                                         task.is_cancelled))
-        self.task.always_finish = True  # se interrotto mostra comunque cosa è stato fatto
+        self.task.always_finish = True  # if interrupted, still shows what was done
         self.task.progress.connect(self._on_progress)
         self.task.finished.connect(lambda res: self._done(opts, res))
         self.task.failed.connect(self._failed)
@@ -502,19 +523,19 @@ class OrganizePage(QWidget):
                 entries.append(Entry(it.path, it.date, os.path.getmtime(it.path)))
             except OSError:
                 pass
-        run_modal(TagPhotosDialog(self.tags, self.provider, entries, "Etichetta le foto da organizzare", self.window()))
+        run_modal(TagPhotosDialog(self.tags, self.provider, entries, tr("Tag the photos to organize"), self.window()))
 
     def tag_source(self):
         src = self.source.text()
         if not os.path.isdir(src):
-            QMessageBox.warning(self, "Home Photo Manager", "Scegli prima la cartella di origine.")
+            QMessageBox.warning(self, "Home Photo Manager", tr("First choose the source folder."))
             return
         recursive = self.recursive.isChecked()
         exclude = self._private_dirs()
 
         def work(task):
             return organizer.scan(src, recursive, False, None, task.report, task.is_cancelled,
-                                  "Lettura delle foto", tuple(exclude))
+                                  tr("Reading the photos"), tuple(exclude))
 
         self._busy(True)
         self.task = Task(work)
@@ -526,12 +547,12 @@ class OrganizePage(QWidget):
         self.task.start()
 
     def _update_tags_after(self, opts: organizer.Options, res: organizer.Result):
-        """Le etichette (tutte, non solo quella usata per la cartella) seguono i file."""
+        """The tags (all of them, not only the one used for the folder) follow the files."""
         pairs = [(a.item.path, a.target) for a in res.done]
         if pairs:
             self.tags.copy_tags(pairs)
         gone = {src for src, _ in pairs if not os.path.exists(src)}
-        if self.faces:  # anche i volti seguono i file
+        if self.faces:  # faces follow the files too
             self.faces.store.move_keys([(s, t) for s, t in pairs if s in gone])
             self.faces.store.copy_keys([(s, t) for s, t in pairs if s not in gone])
         if opts.trash_rejected:
@@ -550,18 +571,17 @@ class OrganizePage(QWidget):
         lines = [f"{os.path.basename(a.item.path)}  →  {os.path.relpath(a.target, opts.destination)}"
                  for a in res.done]
         if res.rejected:
-            action = "nel Cestino" if opts.trash_rejected else "non toccati"
             lines.append("")
-            lines.append(f"Doppioni {action}:")
+            lines.append(tr("Duplicates in the trash:") if opts.trash_rejected else tr("Duplicates not touched:"))
             lines += [f"  {p}" for p in res.rejected]
         if res.errors:
             lines.append("")
-            lines.append("Errori:")
+            lines.append(tr("Errors:"))
             lines += [f"  {p}: {e}" for p, e in res.errors]
         self.log.setPlainText("\n".join(lines))
-        summary = f"Fatto: {len(res.done)} file organizzati"
+        summary = trn(len(res.done), "Done: 1 file organized", "Done: {n} files organized")
         if res.errors:
-            summary += f", {len(res.errors)} errori"
+            summary += ", " + trn(len(res.errors), "1 error", "{n} errors")
         self.phase.setText(summary + ".")
         self.status.emit(summary)
         self.organized.emit(opts.source, opts.destination)

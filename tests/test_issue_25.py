@@ -1,4 +1,4 @@
-"""Issue #25: «Da identificare» mostra tutti i gruppi e non li ricalcola a ogni modifica."""
+"""Issue #25: “To identify” shows all the groups and doesn't compute them again at every change."""
 
 import time
 
@@ -10,7 +10,7 @@ from hpm.core.faces import Detection, FaceStore, similarity_groups
 
 
 def clustered(n, k, noise, seed):
-    """`n` impronte normalizzate attorno a `k` centri (gruppi «piantati») + rumore."""
+    """`n` normalized embeddings around `k` centers (“planted” groups) + noise."""
     rng = np.random.default_rng(seed)
     centers = rng.normal(size=(k, faces.EMB_DIM))
     e = centers[rng.integers(0, k, n)] + rng.normal(size=(n, faces.EMB_DIM)) * noise
@@ -19,12 +19,12 @@ def clustered(n, k, noise, seed):
 
 
 def reference_groups(embs, threshold, ids, photos=None):
-    """Riferimento diretto: si unisce ogni volta la coppia di gruppi con la media più alta."""
+    """Direct reference: each time it joins the pair of groups with the highest mean."""
     groups = [[i] for i in range(len(embs))]
     m = (embs @ embs.T).astype(np.float64)
     if photos is not None:
         p = np.asarray(photos)
-        m[p[:, None] == p[None, :]] = -1e9  # mai insieme (la media resta sotto ogni soglia)
+        m[p[:, None] == p[None, :]] = -1e9  # never together (the mean stays below any threshold)
     np.fill_diagonal(m, -np.inf)
     while True:
         a, b = sorted(np.unravel_index(m.argmax(), m.shape))
@@ -64,9 +64,9 @@ def test_edge_cases():
 
 
 def test_speed_5000():
-    embs = clustered(5000, 5, 0.9, 5)  # pochi gruppi grandi: milioni di coppie simili
-    # il limite è in rapporto alla velocità del computer (i Mac Intel della CI sono molto più lenti):
-    # un confronto di ogni volto con tutti gli altri. Di solito il raggruppamento ne costa 3-5
+    embs = clustered(5000, 5, 0.9, 5)  # a few large groups: millions of similar pairs
+    # the limit is relative to the speed of the computer (the Intel Macs of the CI are much slower):
+    # one comparison of each face with all the others. Grouping usually costs 3-5 times that
     t = time.perf_counter()
     for e in embs:
         (embs @ e).argmax()
@@ -77,7 +77,7 @@ def test_speed_5000():
     assert sum(map(len, groups)) == 5000
 
 
-# --- pagina Persone ---------------------------------------------------------------------------
+# --- People page ---------------------------------------------------------------------------------
 
 
 def _add(store, tmp_path, name, vecs):
@@ -90,7 +90,7 @@ def _add(store, tmp_path, name, vecs):
 
 
 def _random(n, seed):
-    """`n` impronte indipendenti: ognuna è un gruppo a sé."""
+    """`n` independent embeddings: each one is a group of its own."""
     e = np.random.default_rng(seed).normal(size=(n, faces.EMB_DIM))
     return (e / np.linalg.norm(e, axis=1, keepdims=True)).astype(np.float32)
 
@@ -103,7 +103,7 @@ def test_signature_changes_only_with_unknown_set(tmp_path):
         p = store.create_person("Chiara")
         assert (
             store.unknown_signature() == sig
-        )  # una persona senza volti non cambia nulla
+        )  # a person without faces changes nothing
         store.assign([ids[0]], p.id)
         assert store.unknown_signature() != sig
         store.unassign([ids[0]])
@@ -147,14 +147,14 @@ def test_all_groups_reachable(page, tmp_path):
     from hpm.ui import people_page
 
     store = page.service.store
-    n = 2 * people_page.FILL_BATCH + 120  # più di 500 gruppi da un volto ciascuno
+    n = 2 * people_page.FILL_BATCH + 120  # more than 500 groups of one face each
     _add(store, tmp_path, "many.jpg", _random(n, 11))
     page.refresh()
     assert len(page._groups) == n
-    assert page.tab_btns[1].text() == f"Da identificare ({n})"
+    assert page.tab_btns[1].text() == f"To identify ({n})"
     _wait(
         lambda: page.unknown.count() == n
-    )  # la lista si riempie a blocchi, fino all'ultimo gruppo
+    )  # the list fills in blocks, up to the last group
     last = page.unknown.item(n - 1)
     assert (
         page._groups[last.data(people_page.Qt.ItemDataRole.UserRole)]
@@ -169,7 +169,7 @@ def test_changes_debounced_and_groups_cached(page, tmp_path, monkeypatch):
     real = store.unknown_groups
     monkeypatch.setattr(store, "unknown_groups", lambda t: calls.append(t) or real(t))
 
-    for _ in range(5):  # molte modifiche ravvicinate: un solo aggiornamento
+    for _ in range(5):  # many changes close together: a single update
         page.service.changed.emit()
     _wait(lambda: len(calls) == 1)
     _wait(lambda: not page._refresh_timer.isActive())
@@ -177,14 +177,14 @@ def test_changes_debounced_and_groups_cached(page, tmp_path, monkeypatch):
 
     p = store.create_person(
         "Chiara"
-    )  # cambia solo l'elenco delle persone: gruppi dalla cache
+    )  # only the list of people changes: groups from the cache
     page.service.changed.emit()
     _wait(lambda: not page._refresh_timer.isActive())
     assert len(calls) == 1 and page.unknown.count() == 6
 
     page.service.assign(
         [ids[0]], p.id
-    )  # un volto esce da «Da identificare»: si ricalcola
+    )  # a face leaves “To identify”: computed again
     _wait(lambda: len(calls) == 2)
     _wait(lambda: page.unknown.count() == 5)
-    assert page.tab_btns[1].text() == "Da identificare (5)"
+    assert page.tab_btns[1].text() == "To identify (5)"

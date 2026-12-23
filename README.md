@@ -1,58 +1,65 @@
 # Home Photo Manager (HPM)
 
-Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Foto o Foto di Apple, senza cloud. Funziona su Windows e macOS.
+A desktop app to organize and browse your photos locally, in the style of Google Photos or Apple Photos, without the cloud. It runs on Windows and macOS, in English and Italian.
 
-## Funzioni
+## Features
 
-**Organizza**
-- Scegli la cartella da cui prendere le foto (con o senza sottocartelle) e quella di destinazione.
-- La data di scatto viene presa, in ordine, da: EXIF (JPEG/HEIC/PNG), metadati dei video (`com.apple.quicktime.creationdate`, poi `mvhd`), data nel nome del file (`IMG_20230512_…`, `IMG-20230512-WA…`) e infine dalla data del file.
-- Modelli per le sottocartelle e per i nomi dei file, con i segnaposto `{anno}` `{mese}` `{mese_nome}` `{giorno}` `{ora}` `{minuto}` `{secondo}` `{nome}` `{n}`. Il default `{anno}/{mese_nome}` + `{mese_nome}_{anno}` dà gli stessi nomi del vecchio script.
-- Si può organizzare anche per **etichetta**: `{anno}/{etichetta}` oppure `{anno}/{mese_nome}/{etichetta}`. Le foto senza etichetta vanno in una cartella a scelta (default `Senza etichetta`). Una foto con più etichette va solo nella cartella della prima etichetta inserita, senza copie che occupano spazio, e nella Libreria compare sotto tutte le sue etichette. Prima di organizzare puoi etichettare le foto dell'origine con *Etichetta le foto da organizzare…*.
-- I file si possono spostare o copiare. Nessun file viene mai sovrascritto.
-- I doppioni vengono cercati: sia i file identici sia le foto simili (hash percettivo), anche confrontandoli con quelle già nella destinazione. Per ogni gruppo scegli con le spunte quali tenere, anche più di una. Quelle non tenute restano dove sono oppure finiscono nel Cestino.
+**Organize**
+- Choose the folder to take the photos from (with or without subfolders) and the destination folder.
+- The shooting date is taken, in this order, from: EXIF (JPEG/HEIC/PNG), video metadata (`com.apple.quicktime.creationdate`, then `mvhd`), the date in the file name (`IMG_20230512_…`, `IMG-20230512-WA…`) and finally the file date.
+- Templates for subfolders and file names, with the placeholders `{year}` `{month}` `{month_name}` `{day}` `{hour}` `{minute}` `{second}` `{name}` `{tag}` `{n}`. The default is `{year}/{month_name}` + `{month_name}_{year}`. The Italian placeholders (`{anno}`, `{mese}`, `{mese_nome}`…) work too, whatever the language of the app. Month names are written in the language of the app.
+- You can also organize by **tag**: `{year}/{tag}` or `{year}/{month_name}/{tag}`. Photos without tags go in a folder of your choice (default `Untagged`). A photo with several tags only goes in the folder of the first tag added, with no copies taking up space, and in the Library it appears under all its tags. Before organizing you can tag the source photos with *Tag the photos to organize…*.
+- Files can be moved or copied. No file is ever overwritten.
+- Duplicates are searched for: both identical files and similar photos (perceptual hash), also comparing them with those already in the destination. For each group you tick the ones to keep, even more than one. Those not kept stay where they are or go to the trash.
 
-**Libreria**
-- **Cartelle**: naviga cartelle e sottocartelle, con copertina e conteggio.
-- **Raccolta**: tutte le foto dalla più recente. Mentre scorri, in alto a destra compare il mese e l'anno della foto in alto a sinistra.
-- **Per data**: albero anni → mesi.
-- **Etichette**: elenco delle etichette con il conteggio. Con Ctrl/⌘ + clic vedi le foto che le hanno tutte insieme; c'è anche la voce "Senza etichetta". Le etichette si possono rinominare (se il nome esiste già vengono unite) ed eliminare.
-- Per **etichettare**, seleziona una o più foto e premi `T`, oppure usa il tasto destro. Funziona anche dal visualizzatore. Il campo si completa da solo con le etichette esistenti. Le etichette restano salvate nei dati dell'app e seguono i file quando HPM li sposta, copia o rinomina. Se sposti i file a mano, vengono ritrovati alla successiva apertura della libreria.
-- Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. Le etichette stanno a destra della foto, in un pannello che si apre e si chiude dalla linguetta con il loro numero. C'è anche "Mostra nella cartella".
-- All'avvio si riapre l'ultima cartella usata, compresa la sottocartella in *Cartelle*, e HPM segnala i file **nuovi o mancanti** dall'ultima apertura, con l'elenco (le foto private non compaiono). Se la cartella è su un disco scollegato, collegalo e premi *Aggiorna*: etichette e volti restano salvati. *Analizza le nuove* cerca i volti solo nelle foto aggiunte.
-- Le miniature e le date vengono salvate in cache, quindi le aperture successive sono immediate.
+**Library**
+- **Folders**: browse folders and subfolders, with cover and count.
+- **All photos**: every photo, most recent first. While you scroll, the month and year of the photo at the top left appear at the top right.
+- **By date**: a tree of years → months.
+- **Tags**: list of tags with their count. Ctrl/⌘ + click shows the photos that have all of them; there is also an "Untagged" entry. Tags can be renamed (if the name already exists they are merged) and deleted.
+- To **tag**, select one or more photos and press `T`, or right-click. It works from the viewer too. The field completes itself with the existing tags. Tags are saved in the app data and follow the files when HPM moves, copies or renames them. If you move files by hand, they are found again the next time the library is opened.
+- **Private photos**: *Move to private* puts them in the library's `private` folder. They no longer appear in the general views or in People: you only see them by opening that folder in *Folders*.
+- The full-screen viewer has arrows, wheel zoom, dragging, `F` for full screen and video playback. Tags are on the right of the photo, in a panel that opens and closes from the tab showing how many there are. There is also "Show in folder".
+- At startup the last folder used is opened again, including the subfolder in *Folders*, and HPM reports the files that are **new or missing** since the last opening, with the list (private photos are not included). If the folder is on a disconnected drive, connect it and press *Refresh*: tags and faces are kept. *Analyze the new ones* looks for faces only in the added photos.
+- Thumbnails and dates are cached, so later openings are immediate.
 
-**Persone (riconoscimento dei volti)**
-- *Analizza la libreria* cerca i volti nelle foto, solo in quelle nuove o modificate. Se in Organizza attivi *Riconosci i volti*, l'analisi parte prima di organizzare.
-- I volti trovati finiscono in **Da identificare**: i nomi li dai sempre tu, e la foto riceve l'etichetta della persona. Solo in Organizza i volti delle persone già note vengono associati da soli, perché le loro etichette servano a scegliere le cartelle. I volti sono raggruppati per somiglianza (la stessa persona può comparire in più gruppi: dai a tutti lo stesso nome). Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
-- Se il nome esiste già, puoi unire i volti a quella persona oppure crearne una nuova con lo stesso nome, etichettata `nome_1`, `nome_2`…
-- Dalla scheda di una persona puoi rinominarla, unirla a un'altra, eliminarla, togliere o spostare volti sbagliati e scegliere la copertina.
-- *Annulla ultima azione* (Ctrl/⌘+Z) rimette volti, persone ed etichette com'erano prima dell'ultima azione: nome assegnato, volti ignorati, tolti o spostati, persona rinominata, unita o eliminata, copertina. Vale solo per l'ultima e finché HPM resta aperto; se intanto sposti, elimini o copi foto non è più disponibile.
-- Se sposti o rinomini le foto fuori da HPM, alla successiva apertura della libreria i volti le seguono con i nomi già dati. Se le elimini, i volti restano finché non premi *Togli i loro volti…* nell'avviso che compare in Persone.
-- **Privacy**: tutto avviene sul computer. I modelli OpenCV (YuNet per trovare i volti, SFace per riconoscerli) sono inclusi nell'app e non usano la rete. Volti e impronte restano in un database locale nei dati dell'app; *Cancella dati dei volti…* li elimina tutti.
+**People (face recognition)**
+- *Analyze the library* looks for faces in the photos, only in the new or modified ones. If you turn on *Recognize faces* in Organize, the analysis runs before organizing.
+- The faces found go in **To identify**: you always give the names, and the photo gets the person's tag. Only in Organize are the faces of known people linked automatically, so that their tags can be used to choose the folders. Faces are grouped by similarity (the same person can appear in several groups: give them all the same name). You name each group or ignore it (an ignored face is not suggested again).
+- If the name already exists, you can merge the faces with that person or create a new one with the same name, tagged `name_1`, `name_2`…
+- From a person's page you can rename them, merge them with someone else, delete them, remove or move wrong faces and choose the cover.
+- *Undo last action* (Ctrl/⌘+Z) puts faces, people and tags back as they were before the last action: name assigned, faces ignored, removed or moved, person renamed, merged or deleted, cover. It only covers the last one, for as long as HPM stays open; if you move, delete or copy photos in the meantime it is no longer available.
+- If you move or rename photos outside HPM, the next time the library is opened their faces follow them, with the names already given. If you delete them, the faces stay until you press *Remove their faces…* in the notice that appears in People.
+- **Privacy**: everything happens on your computer. The OpenCV models (YuNet to find faces, SFace to recognize them) are bundled with the app and don't use the network. Faces and embeddings stay in a local database in the app data; *Delete face data…* deletes them all.
 
-## Sviluppo
+**Language**
+- The app asks for the language, English or Italian, the first time it starts. You can change it at any time from *File → Language*: the window is reopened in the new language, with the same library, tags and settings.
+- A simple illustrated guide is available in Italian: [`docs/Guida semplice HPM.pdf`](docs/Guida%20semplice%20HPM.pdf).
+
+## Development
 
 ```bash
 python -m venv .venv
 .venv/Scripts/python tools/install_deps.py   # macOS: .venv/bin/python tools/install_deps.py
-python tools/fetch_models.py   # modelli dei volti (una volta sola, ~39 MB)
+python tools/fetch_models.py   # face models (only once, ~39 MB)
 python main.py
 python -m pytest -q
 ```
 
+Texts are written in English in the code, inside `tr("…")` (or `trn(n, "1 …", "{n} …")` for plurals). The Italian ones are in `hpm/locales/it.py`, with the English text as key: a test fails if a translation is missing or no longer used.
+
 ## Build
 
 - **Windows**: `python tools/build.py` → `dist/HomePhotoManager.exe`
-- **macOS**: `python tools/build.py` (va eseguito su un Mac) → `dist/HomePhotoManager-<versione>-<arch>.dmg`
-  - L'app funziona su **macOS 12 Monterey o successivo** (`MIN_MACOS` in `hpm/__init__.py`). Le versioni delle dipendenze sono fissate in `requirements.txt` e `tools/install_deps.py` scarica i pacchetti compilati per quel macOS: la build si ferma se una libreria richiede un macOS più recente.
-  - Anche Python deve essere compilato per un macOS vecchio: quello di Homebrew no (la build si ferma). Usa python.org oppure python-build-standalone (`cpython-3.12-*-apple-darwin-install_only`).
-  - Per il dmg Intel su un Mac Apple Silicon: crea un venv con un Python x86_64 e lancia tutto con `arch -x86_64` (es. `arch -x86_64 .venv-x86/bin/python tools/build.py`).
-- **Versione**: viene dal tag git `vX.Y.Z` (es. `git tag v1.1.0`); senza tag resta quella di `hpm/__init__.py`. L'app controlla una volta al giorno se su GitHub c'è una release più recente (si disattiva in *Preferenze*). Su Mac la scarica, ne verifica lo SHA-256 dichiarato da GitHub, la mette al posto di quella in uso quando l'app si chiude e la riapre; su Windows apre la pagina della release. Per pubblicare una nuova versione: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-- **Entrambi da GitHub**: il workflow `.github/workflows/build.yml` crea l'exe e i dmg (Apple Silicon e Intel). Parte da *Actions → Build → Run workflow*, oppure quando pubblichi un tag `v*`, e in quel caso allega i file alla release.
+- **macOS**: `python tools/build.py` (it must run on a Mac) → `dist/HomePhotoManager-<version>-<arch>.dmg`
+  - The app runs on **macOS 12 Monterey or later** (`MIN_MACOS` in `hpm/__init__.py`). Dependency versions are pinned in `requirements.txt` and `tools/install_deps.py` downloads the packages compiled for that macOS: the build stops if a library needs a more recent macOS.
+  - Python must be compiled for an old macOS too: Homebrew's isn't (the build stops). Use python.org or python-build-standalone (`cpython-3.12-*-apple-darwin-install_only`).
+  - For the Intel dmg on an Apple Silicon Mac: create a venv with an x86_64 Python and run everything with `arch -x86_64` (e.g. `arch -x86_64 .venv-x86/bin/python tools/build.py`).
+- **Version**: it comes from the git tag `vX.Y.Z` (e.g. `git tag v1.1.0`); without a tag it is the one in `hpm/__init__.py`. Once a day the app checks whether GitHub has a more recent release (it can be turned off in *Preferences*). On a Mac it downloads it, verifies it against the SHA-256 declared by GitHub, puts it in place of the one in use when the app closes and opens it again; on Windows it opens the release page. To publish a new version: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- **Both from GitHub**: the workflow `.github/workflows/build.yml` creates the exe and the dmgs (Apple Silicon and Intel). It starts from *Actions → Build → Run workflow*, or when you push a `v*` tag, in which case it attaches the files to the release.
 
-L'app non è firmata. Al primo avvio:
-- su macOS: clic destro sull'app → *Apri*, oppure `xattr -dr com.apple.quarantine "/Applications/Home Photo Manager.app"`;
-- su Windows: SmartScreen → *Ulteriori informazioni* → *Esegui comunque*.
+The app is not signed. The first time you start it:
+- on macOS: right-click the app → *Open*, or `xattr -dr com.apple.quarantine "/Applications/Home Photo Manager.app"`;
+- on Windows: SmartScreen → *More info* → *Run anyway*.
 
-Per verificare un'app già impacchettata: `HomePhotoManager --selftest=report.txt foto.heic video.mov`
+To check an app that is already packaged: `HomePhotoManager --selftest=report.txt photo.heic video.mov`

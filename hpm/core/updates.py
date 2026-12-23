@@ -1,8 +1,8 @@
-"""Controllo e download degli aggiornamenti dalle release pubbliche di GitHub.
+"""Checking for and downloading updates from the public GitHub releases.
 
-Sono le uniche richieste di rete dell'app e non inviano nessun dato personale: una GET all'API
-pubblica delle release e, se l'utente lo chiede, il download del file della nuova versione, il cui
-SHA-256 viene confrontato con quello dichiarato da GitHub prima di usarlo."""
+These are the only network requests of the app and they send no personal data: a GET to the public
+releases API and, if the user asks for it, the download of the file of the new version, whose SHA-256
+is compared with the one declared by GitHub before using it."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..i18n import tr
+
 REPO = "mccasor/HPM_app"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
@@ -26,7 +28,7 @@ class Asset:
     name: str
     url: str
     size: int
-    sha256: str | None  # dal campo "digest" dell'API di GitHub
+    sha256: str | None  # from the "digest" field of the GitHub API
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ def _request(url: str, current: str, accept: str) -> urllib.request.Request:
 def parse_release(data: dict) -> Release:
     tag = str(data.get("tag_name", ""))
     if parse_version(tag) is None:
-        raise ValueError(f"versione non valida: {tag!r}")
+        raise ValueError(tr("invalid version: {tag}", tag=tag))
     assets = []
     for a in data.get("assets") or ():
         digest = str(a.get("digest") or "")
@@ -82,7 +84,7 @@ def parse_release(data: dict) -> Release:
 
 
 def latest_release(current: str, timeout: float = 8.0) -> Release:
-    """Ultima release pubblicata. Solleva un'eccezione se GitHub non risponde."""
+    """Latest published release. Raises an exception if GitHub doesn't answer."""
     with urllib.request.urlopen(
         _request(LATEST_URL, current, "application/vnd.github+json"), timeout=timeout
     ) as resp:
@@ -90,7 +92,7 @@ def latest_release(current: str, timeout: float = 8.0) -> Release:
 
 
 def mac_arch() -> str:
-    """Architettura del Mac (non del processo: sotto Rosetta un Mac Apple Silicon resta arm64)."""
+    """Architecture of the Mac (not of the process: under Rosetta an Apple Silicon Mac is still arm64)."""
     try:
         out = subprocess.run(
             ["sysctl", "-n", "hw.optional.arm64"],
@@ -110,7 +112,7 @@ def mac_arch() -> str:
 def asset_for(
     release: Release, platform: str | None = None, arch: str | None = None
 ) -> Asset | None:
-    """Il file della release adatto a questo computer, se c'è e ha un'impronta SHA-256."""
+    """The release file suitable for this computer, if there is one with a SHA-256 digest."""
     platform = platform or sys.platform
     if platform == "darwin":
         suffix = f"-{arch or mac_arch()}.dmg"
@@ -136,9 +138,9 @@ def download(
     cancelled: Callable[[], bool] | None = None,
     timeout: float = 30.0,
 ) -> str:
-    """Scarica `asset` in `folder` e ne verifica dimensione e SHA-256. Restituisce il percorso."""
+    """Downloads `asset` to `folder` and checks its size and SHA-256. Returns the path."""
     if not asset.sha256:
-        raise ValueError("il file non ha un'impronta SHA-256: impossibile verificarlo")
+        raise ValueError(tr("the file has no SHA-256 digest: it can't be verified"))
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, os.path.basename(asset.name))
     part = target + ".part"
@@ -165,10 +167,10 @@ def download(
                 if progress:
                     progress(done, total)
         if asset.size and done != asset.size:
-            raise ValueError(f"download incompleto ({done} byte su {asset.size})")
+            raise ValueError(tr("incomplete download ({done} bytes of {total})", done=done, total=asset.size))
         if h.hexdigest() != asset.sha256:
             raise ValueError(
-                "il file scaricato non corrisponde a quello pubblicato (SHA-256 diverso)"
+                tr("the downloaded file doesn't match the published one (different SHA-256)")
             )
         os.replace(part, target)
         return target

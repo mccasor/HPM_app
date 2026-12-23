@@ -1,7 +1,7 @@
-"""Scarica (una volta sola) i modelli OpenCV per i volti in models/, verificandone l'hash.
+"""Downloads (only once) the OpenCV face models to models/, verifying their hash.
 
-Fonte: https://github.com/opencv/opencv_zoo  (YuNet: licenza MIT, SFace: Apache 2.0).
-I modelli vengono inclusi nell'app: in uso non serve alcuna connessione."""
+Source: https://github.com/opencv/opencv_zoo  (YuNet: MIT license, SFace: Apache 2.0).
+The models are bundled with the app: no connection is needed when using it."""
 import hashlib
 import os
 import sys
@@ -38,7 +38,7 @@ def main() -> int:
         urllib.request.urlretrieve(BASE + folder + name, tmp)
         if sha256(tmp) != digest:
             os.remove(tmp)
-            print("ERRORE: hash non corrispondente per", name, file=sys.stderr)
+            print("ERROR: hash mismatch for", name, file=sys.stderr)
             return 1
         os.replace(tmp, path)
     return 0

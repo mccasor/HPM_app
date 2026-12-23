@@ -1,5 +1,5 @@
-"""Funzioni comuni sui percorsi e sui file, usate da libreria, organizzazione, foto private,
-etichette e volti: confronto dei percorsi, scelta di un nome libero e spostamento nel Cestino."""
+"""Common path and file functions, used by library, organize, private photos, tags and faces:
+comparing paths, choosing a free name and moving to the trash."""
 
 from __future__ import annotations
 
@@ -10,22 +10,24 @@ import sys
 import unicodedata
 from typing import Callable, Iterable
 
-# APFS e NTFS di solito non distinguono maiuscole/minuscole né le forme Unicode (NFC/NFD)
+from ..i18n import tr
+
+# APFS and NTFS usually ignore case and Unicode forms (NFC/NFD)
 _CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
 
 def path_key(path: str) -> str:
-    """Chiave con cui un percorso viene confrontato e salvato nei database dell'app (etichette,
-    volti). Su macOS e Windows ignora maiuscole/minuscole e forma Unicode (NFC/NFD) come fa il file
-    system, così un file si ritrova anche se il percorso arriva scritto in un altro modo.
-    Non è un percorso da mostrare: per quello c'è real_path."""
+    """Key used to compare a path and to save it in the app's databases (tags, faces). On macOS and
+    Windows it ignores case and Unicode form (NFC/NFD) as the file system does, so a file is found
+    again even if its path arrives written in another way.
+    It isn't a path to show: for that there is real_path."""
     key = os.path.normcase(os.path.abspath(path))
     if _CASE_INSENSITIVE:
         key = unicodedata.normalize("NFC", key).casefold()
     return key
 
 
-compare_key = path_key  # per decidere se due percorsi sono lo stesso file
+compare_key = path_key  # to decide whether two paths are the same file
 
 
 def _fold(name: str) -> str:
@@ -33,7 +35,7 @@ def _fold(name: str) -> str:
 
 
 def _disk_path(path: str) -> str | None:
-    """Percorso del file secondo il sistema (link simbolici risolti), None se non esiste."""
+    """Path of the file according to the system (symbolic links resolved), None if it doesn't exist."""
     if sys.platform == "darwin":
         import fcntl
         try:
@@ -53,10 +55,9 @@ def _disk_path(path: str) -> str | None:
 
 
 def real_path(path: str) -> str:
-    """Il percorso con le maiuscole e gli accenti scritti sul disco, utile per mostrare o aprire
-    un file di cui si ha solo la chiave. Si correggono solo i nomi, non le cartelle raggiunte da
-    link simbolici (la chiave del risultato resta quella di `path`). Se il file non esiste
-    restituisce `path`."""
+    """The path with the case and accents written on disk, useful to show or open a file of which only
+    the key is known. Only names are fixed, not folders reached through symbolic links (the key of the
+    result is still that of `path`). If the file doesn't exist it returns `path`."""
     if not _CASE_INSENSITIVE:
         return path
     disk = _disk_path(path)
@@ -70,7 +71,7 @@ def real_path(path: str) -> str:
     return os.sep.join(mine)
 
 
-KEYS_VERSION = 1  # PRAGMA user_version dei database con chiavi di path_key normalizzate
+KEYS_VERSION = 1  # PRAGMA user_version of the databases with normalized path_key keys
 
 
 def needs_key_migration(db) -> bool:
@@ -78,8 +79,8 @@ def needs_key_migration(db) -> bool:
 
 
 def backup_db(db, db_path: str):
-    """Copia del database prima di una migrazione (`<nome>.prima-delle-chiavi-v1`), una volta sola."""
-    backup = f"{db_path}.prima-delle-chiavi-v{KEYS_VERSION}"
+    """Copy of the database before a migration (`<name>.before-keys-v1`), only once."""
+    backup = f"{db_path}.before-keys-v{KEYS_VERSION}"
     if os.path.exists(backup) or db_path == ":memory:":
         return
     import sqlite3
@@ -100,19 +101,19 @@ def same_path(a: str, b: str) -> bool:
 
 
 def inside(child: str, parent: str) -> bool:
-    """True se `child` è `parent` o sta (a qualsiasi profondità) dentro `parent`."""
+    """True if `child` is `parent` or is inside `parent` (at any depth)."""
     child, parent = compare_key(child), compare_key(parent)
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
 def volume_present(path: str) -> bool:
-    """False se il disco di `path` è scollegato: i suoi file non ci sono, ma non sono stati tolti."""
+    """False if the drive of `path` is disconnected: its files are missing, but were not removed."""
     path = os.path.abspath(path)
     drive = os.path.splitdrive(path)[0]
     if drive:
         return os.path.exists(drive + os.sep)
     parts = path.split(os.sep)
-    if len(parts) > 2 and parts[1].casefold() == "volumes":  # dischi esterni su macOS
+    if len(parts) > 2 and parts[1].casefold() == "volumes":  # external drives on macOS
         return os.path.ismount(os.sep.join(parts[:3]))
     return True
 
@@ -124,10 +125,10 @@ def free_path(
     taken: set[str] | None = None,
     reuse: str | None = None,
 ) -> str:
-    """Primo percorso libero in `folder` provando name_for(start), poi name_for(1), name_for(2)…
+    """First free path in `folder`, trying name_for(start), then name_for(1), name_for(2)…
 
-    Un percorso è libero se non esiste e non è in `taken` (chiavi di compare_key). `reuse` è un file
-    che può restare dov'è: se il nome coincide con lui, va bene lo stesso."""
+    A path is free if it doesn't exist and isn't in `taken` (compare_key keys). `reuse` is a file that
+    can stay where it is: if the name matches it, that's fine too."""
     n = start
     while True:
         target = os.path.join(folder, name_for(n))
@@ -140,19 +141,19 @@ def free_path(
 
 
 def free_name(folder: str, name: str) -> str:
-    """`folder/name`, oppure `nome_1.ext`, `nome_2.ext`… se esiste già: non si sovrascrive mai nulla."""
+    """`folder/name`, or `name_1.ext`, `name_2.ext`… if it already exists: nothing is ever overwritten."""
     stem, ext = os.path.splitext(name)
     return free_path(folder, lambda n: name if n is None else f"{stem}_{n}{ext}")
 
 
 def transfer(src: str, dst: str, copy: bool):
-    """Copia o sposta senza mai lasciare un file a metà in `dst`: si scrive in un file temporaneo
-    nella stessa cartella e lo si rinomina solo a copia finita. Non sovrascrive mai."""
-    if os.path.exists(dst):  # comparso nel frattempo
+    """Copies or moves without ever leaving a half-written file at `dst`: it writes to a temporary file
+    in the same folder and renames it only when the copy is complete. It never overwrites."""
+    if os.path.exists(dst):  # appeared in the meantime
         raise FileExistsError(dst)
     if not copy:
         try:
-            os.rename(src, dst)  # stesso volume: istantaneo, niente copia
+            os.rename(src, dst)  # same volume: instant, no copy
             return
         except OSError as e:
             if e.errno != errno.EXDEV:
@@ -180,21 +181,21 @@ def _send2trash(path: str):
 
 
 def trash(path: str):
-    """Sposta un file nel Cestino del sistema (recuperabile). Solleva un'eccezione se non riesce."""
+    """Moves a file to the system trash (recoverable). Raises an exception if it fails."""
     _send2trash(path)
 
 
 def move_to_trash(paths: Iterable[str]) -> tuple[list[str], list[tuple[str, str]]]:
-    """Sposta i file nel Cestino. Restituisce (spostati, [(file, errore)])."""
+    """Moves the files to the trash. Returns (moved, [(file, error)])."""
     done: list[str] = []
     failed: list[tuple[str, str]] = []
     for p in paths:
         if not os.path.exists(p):
-            failed.append((p, "file non trovato"))
+            failed.append((p, tr("file not found")))
             continue
         try:
             trash(p)
             done.append(p)
-        except Exception as e:  # permessi, file in uso, cestino non disponibile…
+        except Exception as e:  # permissions, file in use, trash not available…
             failed.append((p, str(e) or type(e).__name__))
     return done, failed

@@ -1,8 +1,8 @@
-"""Foto private: stanno nella cartella «private» della libreria e non compaiono nelle viste generali.
+"""Private photos: they live in the “private” folder of the library and don't show up in the general views.
 
-La cartella stessa è il segno: tutto ciò che sta sotto `<libreria>/private` è privato. Da dove veniva
-ogni file è annotato in `private/.hpm-origini.json` (percorsi relativi alla libreria), così «Togli da
-private» lo rimette al suo posto anche se la libreria è stata spostata o i dati dell'app cancellati.
+The folder itself is the marker: everything under `<library>/private` is private. Where each file came
+from is noted in `private/.hpm-origini.json` (paths relative to the library), so “Remove from private”
+puts it back in place even if the library was moved or the app data deleted.
 """
 from __future__ import annotations
 
@@ -11,10 +11,11 @@ import os
 import stat
 import sys
 
+from ..i18n import tr
 from .fsutil import free_name, inside, transfer
 
 PRIVATE_DIR = "private"
-ORIGINS_FILE = ".hpm-origini.json"
+ORIGINS_FILE = ".hpm-origini.json"  # existing libraries have it: the name must not change
 
 
 def private_dir(root: str) -> str:
@@ -58,11 +59,11 @@ def _abs(rel: str, root: str) -> str:
     return os.path.normpath(os.path.join(os.path.abspath(root), rel))
 
 
-Moves = tuple[list[tuple[str, str]], list[tuple[str, str]]]  # ([(da, a)], [(file, errore)])
+Moves = tuple[list[tuple[str, str]], list[tuple[str, str]]]  # ([(from, to)], [(file, error)])
 
 
 def _hide(folder: str):
-    """Su macOS la cartella private non compare nel Finder (resta raggiungibile con ⌘⇧.)."""
+    """On macOS the private folder doesn't show up in the Finder (still reachable with ⌘⇧.)."""
     if sys.platform == "darwin":
         try:
             os.chflags(folder, os.stat(folder).st_flags | stat.UF_HIDDEN)
@@ -71,7 +72,7 @@ def _hide(folder: str):
 
 
 def make_private(root: str, paths) -> Moves:
-    """Sposta i file in `<root>/private`. I file già privati vengono saltati."""
+    """Moves the files to `<root>/private`. Files that are already private are skipped."""
     dest = private_dir(root)
     os.makedirs(dest, exist_ok=True)
     _hide(dest)
@@ -82,7 +83,7 @@ def make_private(root: str, paths) -> Moves:
             if is_private(p, root):
                 continue
             if not os.path.isfile(p):
-                failed.append((p, "file non trovato"))
+                failed.append((p, tr("file not found")))
                 continue
             target = free_name(dest, os.path.basename(p))
             try:
@@ -92,27 +93,27 @@ def make_private(root: str, paths) -> Moves:
                 continue
             origins[_rel(target, root)] = _rel(p, root)
             done.append((p, target))
-    finally:  # anche se ci si ferma a metà, le posizioni originali di quelli spostati restano
+    finally:  # even if it stops halfway, the original locations of the moved files are kept
         if done:
             _save_origins(root, origins)
     return done, failed
 
 
 def make_public(root: str, paths) -> Moves:
-    """Rimette i file privati dove stavano (o nella cartella principale se non si sa)."""
+    """Puts the private files back where they were (or in the main folder if unknown)."""
     origins = load_origins(root)
     done, failed = [], []
     for p in paths:
         if not is_private(p, root):
             continue
         if not os.path.isfile(p):
-            failed.append((p, "file non trovato"))
+            failed.append((p, tr("file not found")))
             continue
         rel = origins.get(_rel(p, root))
-        # origine sconosciuta (es. file messo a mano in private/): stessa sottocartella, fuori da private
+        # unknown origin (e.g. file put by hand in private/): same subfolder, outside private
         unknown = os.path.join(os.path.abspath(root), os.path.relpath(p, private_dir(root)))
         back = _abs(rel, root) if rel else unknown
-        if is_private(back, root):  # annotazione non valida: mai «rimettere» dentro private
+        if is_private(back, root):  # invalid note: never “put back” inside private
             back = unknown
         folder = os.path.dirname(back)
         try:
@@ -127,7 +128,7 @@ def make_public(root: str, paths) -> Moves:
     if done:
         _save_origins(root, origins)
         try:
-            os.rmdir(private_dir(root))  # solo se è rimasta vuota
+            os.rmdir(private_dir(root))  # only if it's now empty
         except OSError:
             pass
     return done, failed

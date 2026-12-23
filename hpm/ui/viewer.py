@@ -1,4 +1,4 @@
-"""Visualizzatore a tutto schermo: frecce per scorrere, rotellina per lo zoom, video riproducibili."""
+"""Full-screen viewer: arrows to move through the photos, wheel to zoom, playable videos."""
 from __future__ import annotations
 
 import os
@@ -10,8 +10,9 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QKeySequence, QPaint
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ..core.library import Entry
-from ..core.media import MONTH_NAMES
+from ..core.media import format_date
 from ..core.rotate import RotateError, can_rotate
 from ..core.rotate import rotate as rotate_file
 from ..core.tags import FAVORITE
@@ -31,7 +32,7 @@ def pil_to_qimage(img) -> QImage:
 
 def load_full_image(path: str, max_side: int = 6000) -> QImage:
     from PIL import Image
-    from ..core.media import load_oriented  # registra anche il supporto HEIC
+    from ..core.media import load_oriented  # also registers HEIC support
     img = load_oriented(path, "RGB", (max_side, max_side))
     if max(img.size) > max_side:
         img.thumbnail((max_side, max_side), Image.LANCZOS)
@@ -51,28 +52,24 @@ def open_with_default_app(path: str):
     QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
-def format_date(dt) -> str:
-    return f"{dt.day} {MONTH_NAMES[dt.month].lower()} {dt.year}, {dt:%H:%M}"
-
-
 class _FileEvents(QObject):
-    """Avvisa le altre viste quando il visualizzatore modifica un file (es. lo ruota)."""
+    """Tells the other views when the viewer modifies a file (e.g. rotates it)."""
     changed = Signal(str)
 
 
 file_events = _FileEvents()
 
 
-FULL_SIDE = 6000  # lato massimo della foto a piena risoluzione (solo per lo zoom)
+FULL_SIDE = 6000  # longest side of the photo at full resolution (only for zooming)
 
 
 class _Loader(QObject):
-    loaded = Signal(str, QImage, bool)  # percorso, immagine, a piena risoluzione
+    loaded = Signal(str, QImage, bool)  # path, image, at full resolution
 
     def __init__(self):
         super().__init__()
-        self.wanted: set[str] = set()    # foto ancora utili (corrente e vicine)
-        self.pending: set[str] = set()   # gia' in coda: non si decodificano due volte
+        self.wanted: set[str] = set()    # photos still useful (current and nearby)
+        self.pending: set[str] = set()   # already queued: they are not decoded twice
 
 
 class _LoadJob(QRunnable):
@@ -81,7 +78,7 @@ class _LoadJob(QRunnable):
         self.path, self.relay, self.max_side, self.full = path, relay, max_side, full
 
     def run(self):
-        if self.path not in self.relay.wanted:   # scorrendo veloce: questa foto non serve piu'
+        if self.path not in self.relay.wanted:   # scrolling fast: this photo is no longer needed
             self.relay.pending.discard(self.path)
             return
         try:
@@ -94,12 +91,12 @@ class _LoadJob(QRunnable):
 
 
 class ImageCanvas(QWidget):
-    zoomed_in = Signal()  # serve più dettaglio: il visualizzatore carica la piena risoluzione
+    zoomed_in = Signal()  # more detail is needed: the viewer loads the full resolution
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.image = QImage()
-        self.zoom = 1.0   # 1 = adatta alla finestra
+        self.zoom = 1.0   # 1 = fits the window
         self.offset = QPointF()
         self._drag = None
         self.message = ""
@@ -111,8 +108,8 @@ class ImageCanvas(QWidget):
         self.reset()
 
     def replace_image(self, img: QImage):
-        """Stessa foto a una risoluzione diversa: zoom e posizione restano (sono relativi alla
-        dimensione adattata alla finestra, che non cambia)."""
+        """Same photo at a different resolution: zoom and position stay (they are relative to the size
+        fitted to the window, which doesn't change)."""
         self.image = img
         self.update()
 
@@ -152,7 +149,7 @@ class ImageCanvas(QWidget):
             self.zoomed_in.emit()
         if self.zoom == 1.0:
             self.offset = QPointF()
-        else:  # zoom attorno al cursore
+        else:  # zoom around the cursor
             pos = e.position()
             rel = QPointF((pos.x() - old.x()) / old.width(), (pos.y() - old.y()) / old.height())
             new = self._target()
@@ -247,7 +244,7 @@ class VideoPanel(QWidget):
 
 
 class Viewer(QDialog):
-    drawer_open = False  # il pannello delle etichette resta come lo si è lasciato, anche nella foto dopo
+    drawer_open = False  # the tag panel stays as it was left, on the next photo too
 
     def __init__(self, entries: list[Entry], index: int, provider=None, parent=None, tags=None):
         super().__init__(parent)
@@ -255,12 +252,12 @@ class Viewer(QDialog):
         self.setObjectName("viewer")
         self.setWindowTitle("Home Photo Manager")
         self.entries, self.index, self.provider = entries, index, provider
-        self.relay = _Loader()   # senza genitore: i lavori in corso possono finire anche dopo la chiusura
+        self.relay = _Loader()   # no parent: running jobs can finish even after closing
         self.relay.loaded.connect(self._on_loaded)
-        # foto decodificate alla misura dello schermo (non a piena risoluzione: con 6 foto da 24 MP
-        # si arrivava a ~500 MB); la piena risoluzione si carica solo per lo zoom della corrente
+        # photos decoded at screen size (not at full resolution: 6 photos of 24 MP took ~500 MB);
+        # the full resolution is loaded only to zoom the current one
         self._cache: dict[str, QImage] = {}
-        self._detail: str | None = None  # foto corrente già caricata (o in caricamento) a piena risoluzione
+        self._detail: str | None = None  # current photo already loaded (or loading) at full resolution
         screen = self.screen() or QApplication.primaryScreen()
         size = screen.size() if screen else QSize(1920, 1080)
         dpr = screen.devicePixelRatio() if screen else 1.0
@@ -272,22 +269,22 @@ class Viewer(QDialog):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
 
-        # nome e data possono essere lunghissimi: si accorciano con «…» (testo intero
-        # nel tooltip) invece di allargare il visualizzatore oltre lo schermo
+        # name and date can be very long: they are shortened with “…” (full text in the
+        # tooltip) instead of widening the viewer beyond the screen
         self.title = ElidedLabel(mode=Qt.TextElideMode.ElideRight)
         self.title.setObjectName("viewerTitle")
         self.counter = QLabel()
         self.counter.setObjectName("viewerCounter")
         prev_b, next_b = QPushButton("‹"), QPushButton("›")
-        for b, tip in ((prev_b, "Foto precedente (←)"), (next_b, "Foto successiva (→)")):
+        for b, tip in ((prev_b, tr("Previous photo (←)")), (next_b, tr("Next photo (→)"))):
             b.setObjectName("viewerNav")
             b.setToolTip(tip)
             b.setFixedSize(28, 28)
         prev_b.clicked.connect(lambda: self.step(-1))
         next_b.clicked.connect(lambda: self.step(1))
-        reveal = QPushButton("Mostra nella cartella")
+        reveal = QPushButton(tr("Show in folder"))
         reveal.clicked.connect(lambda: reveal_in_file_manager(self.current.path))
-        open_b = QPushButton("Apri con…")
+        open_b = QPushButton(tr("Open with…"))
         open_b.clicked.connect(lambda: open_with_default_app(self.current.path))
         self.fav_b = QPushButton()
         self.fav_b.setObjectName("iconBtn")
@@ -296,16 +293,16 @@ class Viewer(QDialog):
         self.fav_b.clicked.connect(self.toggle_favorite)
         self.fav_b.setVisible(tags is not None)
         self.rot_l, self.rot_r = QPushButton(), QPushButton()
-        for b, cw, tip in ((self.rot_l, False, f"Ruota a sinistra ({ROT_LEFT_KEY})"),
-                           (self.rot_r, True, f"Ruota a destra ({ROT_RIGHT_KEY})")):
+        for b, cw, tip in ((self.rot_l, False, tr("Rotate left ({key})", key=ROT_LEFT_KEY)),
+                           (self.rot_r, True, tr("Rotate right ({key})", key=ROT_RIGHT_KEY))):
             b.setObjectName("iconBtn")
             b.setFixedSize(28, 28)
             b.setIcon(rotate_icon(cw))
             b.setIconSize(QSize(16, 16))
             b.setToolTip(tip)
             b.clicked.connect(lambda _=False, cw=cw: self.rotate(cw))
-        reveal.setToolTip("Apre la cartella che contiene il file")
-        open_b.setToolTip("Apre il file con l'app predefinita del sistema")
+        reveal.setToolTip(tr("Opens the folder that contains the file"))
+        open_b.setToolTip(tr("Opens the file with the system's default app"))
 
         top = QHBoxLayout()
         top.setContentsMargins(16, 8, 16, 8)
@@ -313,7 +310,7 @@ class Viewer(QDialog):
         top.addWidget(self.counter)
         top.addSpacing(8)
         for b in (prev_b, next_b, self.fav_b, self.rot_l, self.rot_r, reveal, open_b):
-            # senza focus: frecce, Spazio e T restano alle scorciatoie del visore, nessun bottone le "ruba"
+            # no focus: arrows, Space and T stay with the viewer's shortcuts, no button “steals” them
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
         top_w = QWidget()
@@ -324,7 +321,7 @@ class Viewer(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(top_w)
-        # accanto alla foto, non sopra: non la copre e funziona anche con i video
+        # next to the photo, not over it: it doesn't cover it and works with videos too
         self.drawer = TagDrawer()
         self.drawer.setVisible(tags is not None)
         self.drawer.set_open(Viewer.drawer_open, animate=False)
@@ -392,7 +389,7 @@ class Viewer(QDialog):
                 self.video.play(e.path)
                 return
             self.stack.setCurrentWidget(self.canvas)
-            self.canvas.set_image(QImage(), "Riproduzione video non disponibile: usa «Apri con…»")
+            self.canvas.set_image(QImage(), tr("Video playback not available: use “Open with…”"))
             return
         self.stack.setCurrentWidget(self.canvas)
         near = [self.entries[j] for j in (self.index, self.index + 1, self.index - 1) if 0 <= j < len(self.entries)]
@@ -401,8 +398,8 @@ class Viewer(QDialog):
             self.canvas.set_image(self._cache[e.path])
         else:
             preview = self.provider.get(e.path, e.mtime) if self.provider else None
-            self.canvas.set_image(preview.toImage() if preview else QImage(), "Caricamento…")
-        # la corrente per prima, poi le vicine (precaricate)
+            self.canvas.set_image(preview.toImage() if preview else QImage(), tr("Loading…"))
+        # the current one first, then the nearby ones (preloaded)
         for n in near:
             if not n.is_video and n.path not in self._cache and n.path not in self.relay.pending:
                 self.relay.pending.add(n.path)
@@ -424,7 +421,7 @@ class Viewer(QDialog):
             rotate_file(e.path, clockwise)
             mtime = os.path.getmtime(e.path)
         except (OSError, RotateError, ValueError) as err:
-            QMessageBox.warning(self, "Ruota", f"Impossibile ruotare la foto:\n{err}")
+            QMessageBox.warning(self, tr("Rotate"), tr("The photo can't be rotated:\n{error}", error=err))
             return
         new = Entry(e.path, e.date, mtime)
         self.entries[self.index] = new
@@ -443,12 +440,12 @@ class Viewer(QDialog):
         if self.tags is not None:
             fav = self.tags.is_favorite(e.path)
             self.fav_b.setIcon(heart_icon(fav))
-            self.fav_b.setToolTip(("Togli dai Preferiti" if fav else "Aggiungi ai Preferiti") + " (.)")
+            self.fav_b.setToolTip((tr("Remove from Favorites") if fav else tr("Add to Favorites")) + " (.)")
         rotatable = can_rotate(e.path)
         for b in (self.rot_l, self.rot_r):
             b.setEnabled(rotatable)
         self.title.setText(f"{e.name}   ·   {format_date(e.date)}")
-        if self.tags is not None:  # i Preferiti si vedono già dal cuore
+        if self.tags is not None:  # Favorites are already shown by the heart
             self.drawer.set_names([n for n in self.tags.tags_of(e.path) if n != FAVORITE])
 
     def edit_tags(self):
@@ -463,18 +460,18 @@ class Viewer(QDialog):
             return
         img = self.canvas.image
         if img.isNull() or max(img.width(), img.height()) < self.screen_side:
-            return  # la foto è già intera: non c'è altro dettaglio da caricare
+            return  # the photo is already whole: there is no more detail to load
         self._detail = e.path
         QThreadPool.globalInstance().start(_LoadJob(e.path, self.relay, FULL_SIDE, full=True), 1)
 
     def _on_loaded(self, path: str, img: QImage, full: bool = False):
         if full:
             if path == self.current.path and self._detail == path and not img.isNull():
-                self.canvas.replace_image(img)  # non va in cache: serve solo finché la si guarda
+                self.canvas.replace_image(img)  # doesn't go in the cache: it's needed only while it's being looked at
             return
         if img.isNull():
             if path == self.current.path:
-                self.canvas.set_image(QImage(), "Impossibile aprire questa foto")
+                self.canvas.set_image(QImage(), tr("This photo can't be opened"))
             return
         self._cache[path] = img
         if len(self._cache) > 6:
@@ -486,7 +483,7 @@ class Viewer(QDialog):
             self.canvas.set_image(img)
 
     def keyPressEvent(self, e):
-        # come su macOS: Esc in schermo intero esce solo dallo schermo intero
+        # as on macOS: Esc in full screen only leaves full screen
         if e.key() == Qt.Key.Key_Escape and self.isFullScreen():
             self.showNormal()
             e.accept()
@@ -494,7 +491,7 @@ class Viewer(QDialog):
         super().keyPressEvent(e)
 
     def done(self, r):
-        # Esc passa da reject()/done() e non da closeEvent: il video va fermato qui
+        # Esc goes through reject()/done() and not closeEvent: the video must be stopped here
         self.relay.wanted = set()
         if self.video:
             self.video.stop()

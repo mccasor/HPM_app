@@ -1,4 +1,4 @@
-"""Icone disegnate a linee: uguali su Windows e macOS (le emoji cambiano da un sistema all'altro)."""
+"""Icons drawn with lines: the same on Windows and macOS (emoji change from one system to another)."""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,7 @@ def _pen(color: str, u: float, width: float = 1.8) -> QPen:
 
 def _icon(draw, px: int = 40, colors=((QIcon.Mode.Normal, NORMAL), (QIcon.Mode.Active, ACTIVE),
                                       (QIcon.Mode.Selected, ACTIVE), (QIcon.Mode.Disabled, DISABLED))) -> QIcon:
-    """`draw(painter, u, color)` disegna su una griglia 24×24 (u = un'unità)."""
+    """`draw(painter, u, color)` draws on a 24×24 grid (u = one unit)."""
     icon = QIcon()
     for mode, color in colors:
         pm = QPixmap(px, px)
@@ -94,7 +94,7 @@ def tag_icon() -> QIcon:
 
 
 def heart_path(r: QRectF) -> QPainterPath:
-    """Cuore inscritto nel rettangolo `r` (per i Preferiti)."""
+    """Heart inscribed in the rectangle `r` (for Favorites)."""
     x, y, w, h = r.x(), r.y(), r.width(), r.height()
     path = QPainterPath(QPointF(x + w / 2, y + h * 0.92))
     path.cubicTo(x + w * 0.1, y + h * 0.62, x - w * 0.02, y + h * 0.3, x + w * 0.2, y + h * 0.12)
@@ -118,7 +118,7 @@ def heart_icon(filled: bool = True) -> QIcon:
 
 def rotate_icon(clockwise: bool) -> QIcon:
     def draw(p, u, _c):
-        # arco di 3/4 di cerchio con la punta della freccia in alto
+        # 3/4 circle arc with the arrow tip at the top
         r = QRectF(5 * u, 6 * u, 14 * u, 14 * u)
         start, span = (90 * 16, 270 * 16) if clockwise else (90 * 16, -270 * 16)
         p.drawArc(r, start, span)
@@ -138,7 +138,7 @@ def large_photo_icon() -> QIcon:
 
 
 def check_image(path: str, px: int = 30) -> str:
-    """Salva il segno di spunta per le caselle e restituisce il percorso, con le / per i fogli di stile."""
+    """Saves the check mark for the checkboxes and returns its path, with / for style sheets."""
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         pm = QPixmap(px, px)
@@ -157,7 +157,7 @@ def check_image(path: str, px: int = 30) -> str:
 
 
 def chevron_image(path: str, px: int = 20) -> str:
-    """Le due frecce su/giu' dei menu a tendina di macOS, per i fogli di stile."""
+    """The two up/down arrows of macOS pop-up menus, for style sheets."""
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         pm = QPixmap(px, px)

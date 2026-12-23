@@ -1,4 +1,4 @@
-"""Griglia di miniature: cartelle e foto, con popup del mese durante lo scorrimento."""
+"""Thumbnail grid: folders and photos, with a popup showing the month while scrolling."""
 from __future__ import annotations
 
 import os
@@ -10,8 +10,9 @@ from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import (QAbstractItemView, QGraphicsOpacityEffect, QLabel, QListView,
                                QStyle, QStyledItemDelegate)
 
+from ..i18n import trn
 from ..core.library import Entry
-from ..core.media import month_label
+from ..core.media import format_date, month_label
 from ..core.tags import FAVORITE
 from .icons import heart_path
 from .thumbnails import ThumbnailProvider
@@ -22,7 +23,7 @@ class FolderItem:
     path: str
     count: int
     cover: Entry | None
-    private: bool = False  # cartella «private»: niente copertina, solo il lucchetto
+    private: bool = False  # “private” folder: no cover, only the padlock
 
     @property
     def name(self) -> str:
@@ -54,7 +55,7 @@ class MediaModel(QAbstractListModel):
                 self._row_of.setdefault(key, []).append(i)
 
     def remove_paths(self, paths: set[str]) -> int:
-        """Toglie le foto indicate senza azzerare il modello (la vista resta dov'era)."""
+        """Removes the given photos without resetting the model (the view stays where it was)."""
         rows = [i for i, it in enumerate(self.items) if isinstance(it, Entry) and it.path in paths]
         for i in reversed(rows):
             self.beginRemoveRows(QModelIndex(), i, i)
@@ -65,7 +66,7 @@ class MediaModel(QAbstractListModel):
         return len(rows)
 
     def replace_entries(self, by_path: dict[str, Entry]):
-        """Aggiorna le voci indicate (es. foto ruotata: cambia la data di modifica)."""
+        """Updates the given entries (e.g. rotated photo: its modification date changes)."""
         for i, it in enumerate(self.items):
             if isinstance(it, Entry) and it.path in by_path:
                 self.items[i] = by_path[it.path]
@@ -88,8 +89,8 @@ class MediaModel(QAbstractListModel):
             return it.name
         if role == Qt.ItemDataRole.ToolTipRole:
             if isinstance(it, FolderItem):
-                return f"{it.name}\n{it.count} elementi"
-            return f"{it.name}\n{it.date:%d/%m/%Y %H:%M}"
+                return f"{it.name}\n" + trn(it.count, "1 item", "{n} items")
+            return f"{it.name}\n{format_date(it.date)}"
         return None
 
     def _on_thumb(self, path: str):
@@ -99,7 +100,7 @@ class MediaModel(QAbstractListModel):
 
 
 def _cover_rect(src: QSize, dst: QRect) -> QRect:
-    """Ritaglio centrale di `src` con le proporzioni di `dst` (riempimento tipo 'cover')."""
+    """Central crop of `src` with the proportions of `dst` ('cover' fill)."""
     if src.width() <= 0 or src.height() <= 0:
         return QRect()
     sr, dr = src.width() / src.height(), dst.width() / max(1, dst.height())
@@ -118,7 +119,7 @@ class MediaDelegate(QStyledItemDelegate):
         self.provider = provider
         self.tags = tags
         self.cell = 180
-        self.month_marks = False  # etichetta del mese sulla prima foto di ogni mese
+        self.month_marks = False  # month label on the first photo of each month
 
     def sizeHint(self, option, index):
         return QSize(self.cell, self.cell)
@@ -310,9 +311,9 @@ class MediaDelegate(QStyledItemDelegate):
 
 
 class MediaGrid(QListView):
-    """Lista a griglia che riempie la larghezza disponibile."""
+    """Grid list that fills the available width."""
 
-    activatedItem = Signal(object)  # FolderItem o Entry
+    activatedItem = Signal(object)  # FolderItem or Entry
 
     def __init__(self, provider: ThumbnailProvider, show_date_popup: bool = False, parent=None, tags=None):
         super().__init__(parent)
@@ -355,27 +356,27 @@ class MediaGrid(QListView):
             self.verticalScrollBar().valueChanged.connect(self._update_popup)
 
     def keyPressEvent(self, e):
-        # su macOS Qt non trasforma Invio in 'activated': lo facciamo noi, uguale su tutti i sistemi
+        # on macOS Qt doesn't turn Enter into 'activated': we do it ourselves, the same on every system
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
             self._on_activated(self.currentIndex())
             return
         super().keyPressEvent(e)
 
     def _on_activated(self, idx):
-        # 'activated' arriva una volta sola, sia col doppio clic sia da tastiera. L'apertura (spesso un
-        # dialogo modale) parte dopo l'evento del mouse: se partisse dentro, alla chiusura Qt finirebbe
-        # di gestire il doppio clic e la vista potrebbe riaprirsi.
+        # 'activated' arrives only once, both with the double click and from the keyboard. Opening (often
+        # a modal dialog) starts after the mouse event: if it started inside it, on closing Qt would
+        # finish handling the double click and the view could open again.
         item = idx.data(ItemRole)
         QTimer.singleShot(0, lambda: self.activatedItem.emit(item))
 
     def set_items(self, items):
-        # la coda delle miniature è condivisa tra le griglie: la si svuota solo se questa griglia
-        # è quella visibile (le altre hanno ancora richieste utili)
+        # the thumbnail queue is shared between the grids: it is emptied only if this grid is the
+        # visible one (the others still have useful requests)
         if self.isVisible():
             self.provider.clear_pending()
         self.model_.set_items(items)
         self.scrollToTop()
-        QTimer.singleShot(0, self.scrollToTop)  # dopo il nuovo layout
+        QTimer.singleShot(0, self.scrollToTop)  # after the new layout
 
     def set_target_size(self, px: int):
         self.target_size = px
@@ -401,7 +402,7 @@ class MediaGrid(QListView):
     def selected_entries(self) -> list[Entry]:
         return [i.data(ItemRole) for i in self.selectedIndexes() if isinstance(i.data(ItemRole), Entry)]
 
-    # --- popup mese/anno -------------------------------------------------
+    # --- month/year popup --------------------------------------------------
     def top_left_entry(self) -> Entry | None:
         c = self.delegate.cell
         for dx in (c // 2, c + c // 2):

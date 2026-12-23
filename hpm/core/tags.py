@@ -1,8 +1,8 @@
-"""Archivio delle etichette in SQLite, con copia in memoria per letture immediate.
+"""Tag archive in SQLite, with an in-memory copy for immediate reads.
 
-Le foto sono identificate dal percorso normalizzato; per ognuna si salva anche
-un'impronta veloce (dimensione + inizio e fine del file) così le etichette si
-ritrovano se il file viene spostato o rinominato fuori dall'app."""
+Photos are identified by their normalized path; for each one a quick fingerprint
+is saved too (size + start and end of the file) so that tags are found again if
+the file is moved or renamed outside the app."""
 from __future__ import annotations
 
 import hashlib
@@ -11,10 +11,22 @@ import sqlite3
 import threading
 from typing import Iterable
 
+from ..i18n import tr
 from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
 
 _SAMPLE = 64 * 1024
-FAVORITE = "Preferiti"  # etichetta speciale: il cuore sulle foto
+# special tag: the heart on photos. This is the name saved in the database, whatever the language:
+# to show it use tag_label, to read what the user typed use typed_name
+FAVORITE = "Preferiti"
+
+
+def tag_label(name: str) -> str:
+    return tr("Favorites") if name == FAVORITE else name
+
+
+def typed_name(text: str) -> str:
+    name = clean_name(text)
+    return FAVORITE if name.casefold() == tr("Favorites").casefold() else name
 
 
 def fingerprint(path: str) -> str | None:
@@ -58,8 +70,8 @@ class TagStore:
         self._load()
 
     def _migrate_keys(self, db_path: str):
-        """Chiavi salvate dalle versioni precedenti (senza NFC/maiuscole): vengono riscritte, e
-        due chiavi dello stesso file vengono unite."""
+        """Keys saved by previous versions (without NFC/case folding): they are rewritten, and two
+        keys of the same file are merged."""
         if not needs_key_migration(self._db):
             return
         changes = [(k, self.key(k)) for (k,) in self._db.execute("SELECT key FROM photos")]
@@ -99,11 +111,11 @@ class TagStore:
     def _next_seq(self) -> int:
         return (self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM photo_tags").fetchone()[0]) + 1
 
-    # --- lettura ------------------------------------------------------------
-    # anche le letture prendono il lock: relink e move_tags girano in un thread di lavoro e
-    # cambiano i dizionari mentre l'interfaccia li legge
+    # --- reading ------------------------------------------------------------
+    # reads take the lock too: relink and move_tags run in a worker thread and change the
+    # dictionaries while the interface reads them
     def tags(self) -> list[tuple[str, int]]:
-        """(nome, numero di foto) in ordine alfabetico, solo etichette usate."""
+        """(name, number of photos) in alphabetical order, only tags in use."""
         with self._lock:
             counts: dict[int, int] = {}
             for ids in self._by_key.values():
@@ -124,7 +136,7 @@ class TagStore:
             return bool(self._by_key)
 
     def paths_with(self, names: Iterable[str]) -> set[str]:
-        """Chiavi delle foto che hanno TUTTE le etichette indicate."""
+        """Keys of the photos that have ALL the given tags."""
         with self._lock:
             ids = [self._tag_id(n, False) for n in names]
             if not ids or None in ids:
@@ -132,10 +144,10 @@ class TagStore:
             wanted = set(ids)
             return {k for k, t in self._by_key.items() if wanted.issubset(t)}
 
-    # --- scrittura ----------------------------------------------------------
+    # --- writing ------------------------------------------------------------
     def add(self, paths: Iterable[str], name: str):
         paths = list(paths)
-        if not paths:  # senza foto non si crea un'etichetta vuota (comparirebbe nei suggerimenti)
+        if not paths:  # without photos no empty tag is created (it would show up in the suggestions)
             return
         with self._lock:
             tid = self._tag_id(name, True)
@@ -169,7 +181,7 @@ class TagStore:
             self._db.commit()
 
     def rename(self, old: str, new: str):
-        """Rinomina; se `new` esiste già le due etichette vengono unite."""
+        """Renames; if `new` already exists the two tags are merged."""
         with self._lock:
             src = self._tag_id(old, False)
             new = clean_name(new)
@@ -197,7 +209,7 @@ class TagStore:
             self._load()
 
     def copy_tags(self, pairs: Iterable[tuple[str, str]]):
-        """Copia le etichette da origine a destinazione (file copiati)."""
+        """Copies the tags from source to destination (copied files)."""
         with self._lock:
             seq = self._next_seq()
             for src, dst in pairs:
@@ -215,7 +227,7 @@ class TagStore:
             self._db.commit()
 
     def move_tags(self, pairs: Iterable[tuple[str, str]]):
-        """Le etichette seguono i file spostati o rinominati."""
+        """Tags follow the files that are moved or renamed."""
         pairs = list(pairs)
         self.copy_tags(pairs)
         self.forget(src for src, dst in pairs if self.key(src) != self.key(dst))
@@ -229,13 +241,13 @@ class TagStore:
             self._db.commit()
 
     def relink(self, existing_paths: Iterable[str]) -> int:
-        """Ritrova le foto etichettate che non esistono più al loro percorso cercandone
-        l'impronta tra `existing_paths`. Restituisce quante ne ha ricollegate."""
+        """Finds the tagged photos that no longer exist at their path by looking for their fingerprint
+        among `existing_paths`. Returns how many were linked again."""
         with self._lock:
             missing = {k for k in self._by_key if not os.path.exists(k)}
             if not missing:
                 return 0
-            # più file identici hanno la stessa impronta: si tiene una lista per impronta
+            # several identical files have the same fingerprint: keep a list for each one
             by_fp: dict[str, list[str]] = {}
             for k, fp in self._db.execute("SELECT key, fp FROM photos WHERE fp IS NOT NULL"):
                 if k in missing:
@@ -257,10 +269,10 @@ class TagStore:
                 self.move_tags(moves)
             return len(moves)
 
-    # --- annullamento ---------------------------------------------------------
+    # --- undo ---------------------------------------------------------------
     def links(self) -> dict[tuple[str, str], tuple[int, str | None]]:
-        """Tutte le coppie (foto, etichetta) con posizione e impronta: serve a capire che cosa ha
-        cambiato un'azione e a rimetterlo com'era."""
+        """All the (photo, tag) pairs with position and fingerprint: used to tell what an action
+        changed and to put it back as it was."""
         with self._lock:
             return {(k, n): (seq, fp) for k, n, seq, fp in self._db.execute(
                 "SELECT pt.key, t.name, pt.seq, p.fp FROM photo_tags pt "
@@ -268,7 +280,7 @@ class TagStore:
 
     def restore_links(self, removed: dict[tuple[str, str], tuple[int, str | None]],
                       added: Iterable[tuple[str, str]]):
-        """Rimette le coppie `removed` (nella posizione di prima) e toglie quelle `added`."""
+        """Puts back the `removed` pairs (in their previous position) and removes the `added` ones."""
         with self._lock:
             for (k, name), (seq, fp) in removed.items():
                 tid = self._tag_id(name, True)
@@ -283,8 +295,8 @@ class TagStore:
             self._load()
 
     def refresh_fingerprints(self, paths: Iterable[str]):
-        """Aggiorna l'impronta dei file modificati dall'app (es. ruotati), così si ritrovano ancora
-        se vengono spostati a mano."""
+        """Updates the fingerprint of the files modified by the app (e.g. rotated), so they are still
+        found if they are moved by hand."""
         with self._lock:
             for p in paths:
                 fp = fingerprint(p)

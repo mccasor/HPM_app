@@ -1,4 +1,4 @@
-"""Helper condivisi (fsutil), rotazione, aggiornamenti, Preferiti ed etichette delle persone."""
+"""Shared helpers (fsutil), rotation, updates, Favorites and people's tags."""
 
 import os
 
@@ -29,7 +29,7 @@ def test_free_name_never_overwrites(tmp_path):
 def test_free_path_respects_taken_and_reuse(tmp_path):
     (tmp_path / "x.jpg").write_bytes(b"x")
     name = lambda n: "x.jpg" if n is None else f"x_{n}.jpg"  # noqa: E731
-    # il file stesso può restare dov'è
+    # the file itself can stay where it is
     assert fsutil.free_path(str(tmp_path), name, reuse=str(tmp_path / "x.jpg")) == str(
         tmp_path / "x.jpg"
     )
@@ -39,10 +39,10 @@ def test_free_path_respects_taken_and_reuse(tmp_path):
     )
 
 
-# --- rotazione ------------------------------------------------------------------
+# --- rotation -------------------------------------------------------------------
 def _asym(path, fmt="JPEG", orientation=None):
     arr = np.zeros((40, 80, 3), np.uint8)
-    arr[:, :20] = (255, 0, 0)  # striscia rossa a sinistra
+    arr[:, :20] = (255, 0, 0)  # red stripe on the left
     img = Image.fromarray(arr)
     kw = {}
     if orientation:
@@ -64,11 +64,11 @@ def test_rotate_jpeg_lossless_via_exif(tmp_path, clockwise):
     before = open(p, "rb").read()
     rotate.rotate(p, clockwise)
     after = open(p, "rb").read()
-    assert len(after) == len(before)  # solo il valore EXIF cambia
+    assert len(after) == len(before)  # only the EXIF value changes
     assert sum(a != b for a, b in zip(before, after)) <= 2
     shown = _shown(p)
     assert shown.shape[:2] == (80, 40)
-    # oraria: la striscia rossa (sinistra) va in alto; antioraria: in basso
+    # clockwise: the red stripe (left) goes to the top; counterclockwise: to the bottom
     red_rows = np.where(shown[:, :, 0].mean(axis=1) > 128)[0]
     assert (red_rows.max() < 40) if clockwise else (red_rows.min() >= 40)
 
@@ -98,7 +98,7 @@ def test_rotate_refuses_videos_and_heic(tmp_path):
             rotate.rotate(str(p), True)
 
 
-# --- aggiornamenti --------------------------------------------------------------------
+# --- updates --------------------------------------------------------------------------
 def test_version_compare():
     assert updates.is_newer("v1.2.0", "1.1.9")
     assert updates.is_newer("1.10", "1.9.9")
@@ -107,22 +107,22 @@ def test_version_compare():
     assert not updates.is_newer("nightly", "1.0.0")
 
 
-# --- Preferiti ed etichette delle persone -------------------------------------------------
+# --- Favorites and people's tags ----------------------------------------------------------
 def test_favorite_is_a_tag(tmp_path):
     s = TagStore(str(tmp_path / "t.sqlite"))
     p = str(tmp_path / "a.jpg")
     open(p, "wb").write(b"x")
     s.add([p], FAVORITE)
     assert s.tags_of(p) == [FAVORITE]
-    s.refresh_fingerprints([p])  # non deve fallire
+    s.refresh_fingerprints([p])  # must not fail
     s.close()
 
 
 def test_person_label_never_takes_a_manual_tag_name(tmp_path):
     store = FaceStore(str(tmp_path / "f.sqlite"), str(tmp_path / "crops"))
-    p = store.create_person("Mare", reserved={"mare", "Montagna"})
-    assert p.name == "Mare" and p.label == "Mare_1"
-    assert store.person_by_label("mare_1").id == p.id
-    old, new = store.rename_person(p.id, "Montagna", reserved={"Montagna"})
-    assert (old, new) == ("Mare_1", "Montagna_1")
+    p = store.create_person("Sea", reserved={"sea", "Mountain"})
+    assert p.name == "Sea" and p.label == "Sea_1"
+    assert store.person_by_label("sea_1").id == p.id
+    old, new = store.rename_person(p.id, "Mountain", reserved={"Mountain"})
+    assert (old, new) == ("Sea_1", "Mountain_1")
     store.close()

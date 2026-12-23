@@ -1,4 +1,4 @@
-"""Controllo dell'app impacchettata: `HomePhotoManager --selftest=report.txt [foto.heic video.mov]`."""
+"""Check of the packaged app: `HomePhotoManager --selftest=report.txt [photo.heic video.mov]`."""
 from __future__ import annotations
 
 import sys
@@ -18,11 +18,11 @@ def run(report_path: str, samples: list[str]) -> int:
             lines.append(traceback.format_exc())
 
     from PIL import Image
-    from .core import media  # registra HEIC
-    check("heic registrato", lambda: ".heic" in Image.registered_extensions())
+    from .core import media  # registers HEIC
+    check("heic registered", lambda: ".heic" in Image.registered_extensions())
     check("send2trash", lambda: __import__("send2trash").__name__)
     from .core import faces
-    check("modelli volti", lambda: faces.models_available() or (_ for _ in ()).throw(RuntimeError("mancano")))
+    check("face models", lambda: faces.models_available() or (_ for _ in ()).throw(RuntimeError("missing")))
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -30,14 +30,14 @@ def run(report_path: str, samples: list[str]) -> int:
     check("QtMultimedia", lambda: __import__("PySide6.QtMultimedia", fromlist=["x"]).QMediaPlayer(app) and "ok")
 
     for s in samples:
-        check(f"data {s}", lambda s=s: media.media_date(s))
+        check(f"date {s}", lambda s=s: media.media_date(s))
         if media.is_image(s):
             def thumb(s=s):
                 import tempfile
                 from .core import thumbs
-                return thumbs.make_thumbnail(s, tempfile.mkdtemp()) or "nessuna miniatura"
-            check(f"miniatura {s}", thumb)
-            check(f"volti {s}", lambda s=s: f"{len(faces.FaceEngine().analyze(s))} volti")
+                return thumbs.make_thumbnail(s, tempfile.mkdtemp()) or "no thumbnail"
+            check(f"thumbnail {s}", thumb)
+            check(f"faces {s}", lambda s=s: f"{len(faces.FaceEngine().analyze(s))} faces")
         else:
             def video(s=s):
                 import tempfile
@@ -49,9 +49,9 @@ def run(report_path: str, samples: list[str]) -> int:
                 QTimer.singleShot(15000, app.quit)
                 app.exec()
                 if not result.get("ok"):
-                    raise RuntimeError("fotogramma non estratto")
-                return "fotogramma estratto"
-            check(f"miniatura video {s}", video)
+                    raise RuntimeError("frame not extracted")
+                return "frame extracted"
+            check(f"video thumbnail {s}", video)
 
     lines.append("ALL OK" if ok else "FAILED")
     with open(report_path, "w", encoding="utf-8") as f:

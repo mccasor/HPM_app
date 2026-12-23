@@ -1,12 +1,22 @@
-"""Piccoli widget condivisi."""
+"""Small shared widgets."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
 
+from ..i18n import trn
+
+
+def photo_count(n: int) -> str:
+    return trn(n, "1 photo", "{n} photos")
+
+
+def face_count(n: int) -> str:
+    return trn(n, "1 face", "{n} faces")
+
 
 def run_modal(dlg) -> int:
-    """exec() e poi elimina il dialogo: col genitore impostato resterebbe vivo (con le sue immagini)."""
+    """exec() and then deletes the dialog: with a parent set it would stay alive (with its images)."""
     try:
         return dlg.exec()
     finally:
@@ -14,7 +24,7 @@ def run_modal(dlg) -> int:
 
 
 def segmented(buttons: list[QWidget]) -> QWidget:
-    """Controllo segmentato alla macOS: capsula grigia con il segmento scelto piu' chiaro."""
+    """macOS-style segmented control: gray capsule with the chosen segment lighter."""
     box = QWidget()
     box.setObjectName("segmented")
     box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -28,8 +38,8 @@ def segmented(buttons: list[QWidget]) -> QWidget:
 
 
 class ProgressBar(QWidget):
-    """Barra di avanzamento sottile con la percentuale a destra. L'etichetta ha larghezza fissa,
-    così la barra non si sposta passando da 9% a 100%."""
+    """Thin progress bar with the percentage on its right. The label has a fixed width, so the bar
+    doesn't move going from 9% to 100%."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,14 +67,14 @@ class ProgressBar(QWidget):
     def _show_percent(self):
         low, high = self.bar.minimum(), self.bar.maximum()
         done = self.bar.value() - low
-        # (0, 0) è l'attesa senza un totale: niente percentuale
+        # (0, 0) means waiting without a total: no percentage
         self.percent.setText(f"{max(0, done) * 100 // (high - low)}%" if high > low else "")
 
 
 class ElidedLabel(QLabel):
-    """Etichetta su una riga che accorcia il testo con «…» invece di allargare la finestra.
+    """One-line label that shortens the text with “…” instead of widening the window.
 
-    Il testo completo resta nel tooltip.
+    The full text stays in the tooltip.
     """
 
     def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideMiddle, parent=None):

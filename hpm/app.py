@@ -1,4 +1,4 @@
-"""Home Photo Manager (HPM): organizza e sfoglia le tue foto in locale."""
+"""Home Photo Manager (HPM): organize and browse your photos locally."""
 from __future__ import annotations
 
 import os
@@ -7,13 +7,15 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtCore import (QLibraryInfo, QLocale, QSettings, QSize, QStandardPaths, Qt, QTimer, QTranslator, QUrl,
+                            Signal)
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from . import __version__
+from .i18n import LANGUAGES, language, set_language, tr
 from .core.fsutil import inside
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
@@ -26,35 +28,36 @@ from .ui.tasks import Task
 APP_NAME = "Home Photo Manager"
 MAC = sys.platform == "darwin"
 CMD = "⌘" if MAC else "Ctrl+"
-UPDATE_EVERY = 24 * 3600  # controllo automatico degli aggiornamenti al massimo una volta al giorno
+UPDATE_EVERY = 24 * 3600  # automatic update check at most once a day
 
-SHORTCUTS = [
-    ("Libreria", [
-        ("Doppio clic / Invio", "Apre la foto"),
-        ("T", "Etichette delle foto selezionate"),
-        (".", "Aggiunge o toglie dai Preferiti"),
-        (f"{CMD}⌫" if MAC else "Canc", "Sposta nel cestino le foto selezionate"),
-        ("⌫" if MAC else "Backspace", "Torna alla cartella superiore (in Cartelle)"),
-        ("Esc", "Deseleziona"),
-        (f"{CMD}A", "Seleziona tutto"),
-    ]),
-    ("Visualizzatore", [
-        ("← →", "Foto precedente / successiva"),
-        ("Spazio", "Avanti, oppure play/pausa sui video"),
-        (".", "Aggiunge o toglie dai Preferiti"),
-        (f"{CMD}R", "Ruota a sinistra"),
-        ("⌥⌘R" if MAC else "Ctrl+Alt+R", "Ruota a destra"),
-        ("T", "Etichette"),
-        ("F", "Schermo intero"),
-        ("Rotellina / doppio clic", "Zoom"),
-        ("Esc", "Chiude"),
-    ]),
-    ("Finestra", [
-        (f"{CMD}1  {CMD}2  {CMD}3", "Libreria, Organizza, Persone"),
-        (f"{CMD}O", "Scegli la cartella della libreria"),
-        (f"{CMD}," if MAC else "Ctrl+,", "Preferenze"),
-    ]),
-]
+def shortcuts() -> list:
+    return [
+        (tr("Library"), [
+            (tr("Double click / Enter"), tr("Opens the photo")),
+            ("T", tr("Tags of the selected photos")),
+            (".", tr("Adds to or removes from Favorites")),
+            (f"{CMD}⌫" if MAC else tr("Del"), tr("Moves the selected photos to the trash")),
+            ("⌫" if MAC else "Backspace", tr("Goes to the parent folder (in Folders)")),
+            ("Esc", tr("Clears the selection")),
+            (f"{CMD}A", tr("Selects everything")),
+        ]),
+        (tr("Viewer"), [
+            ("← →", tr("Previous / next photo")),
+            (tr("Space"), tr("Next, or play/pause on videos")),
+            (".", tr("Adds to or removes from Favorites")),
+            (f"{CMD}R", tr("Rotates left")),
+            ("⌥⌘R" if MAC else "Ctrl+Alt+R", tr("Rotates right")),
+            ("T", tr("Tags")),
+            ("F", tr("Full screen")),
+            (tr("Wheel / double click"), "Zoom"),
+            ("Esc", tr("Closes")),
+        ]),
+        (tr("Window"), [
+            (f"{CMD}1  {CMD}2  {CMD}3", tr("Library, Organize, People")),
+            (f"{CMD}O", tr("Choose the library folder")),
+            (f"{CMD}," if MAC else "Ctrl+,", tr("Preferences")),
+        ]),
+    ]
 
 
 def resource_path(name: str) -> str:
@@ -62,7 +65,82 @@ def resource_path(name: str) -> str:
     return os.path.join(base, "assets", name)
 
 
+class LanguageDialog(QDialog):
+    """First start: choose the language. The texts are in both, since it isn't known yet."""
+
+    def __init__(self, suggested: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(APP_NAME)
+        self.choice = ""  # stays empty if the window is closed without choosing
+        title = QLabel("Choose your language\nScegli la lingua")
+        title.setObjectName("pageTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        note = QLabel("You can change it later from File > Language.\n"
+                      "Puoi cambiarla in seguito da File > Lingua.")
+        note.setObjectName("hint")
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.buttons = {}
+        for code, name in LANGUAGES.items():
+            b = self.buttons[code] = QPushButton(name)
+            b.setMinimumSize(150, 44)
+            b.setDefault(code == suggested)
+            b.setAutoDefault(code == suggested)
+            b.clicked.connect(lambda _=False, code=code: self._pick(code))
+            row.addWidget(b)
+        self.buttons[suggested].setFocus()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(36, 28, 36, 28)
+        lay.setSpacing(20)
+        lay.addWidget(title)
+        lay.addLayout(row)
+        lay.addWidget(note)
+
+    def _pick(self, code: str):
+        self.choice = code
+        self.accept()
+
+
+def system_language() -> str:
+    code = QLocale.system().name().split("_")[0]
+    return code if code in LANGUAGES else "en"
+
+
+def initial_language(settings: QSettings) -> str:
+    """The saved language, or the one chosen now if there is none (first start)."""
+    code = settings.value("language", "")
+    if code in LANGUAGES:
+        return code
+    suggested = system_language()
+    dlg = LanguageDialog(suggested)
+    dlg.exec()
+    if dlg.choice:
+        settings.setValue("language", dlg.choice)
+    return dlg.choice or suggested  # closed without choosing: asked again at the next start
+
+
+_qt_translator: QTranslator | None = None
+
+
+def apply_language(code: str):
+    """The app's texts and those of Qt (standard buttons such as Yes/No, text field menus)."""
+    global _qt_translator
+    set_language(code)
+    app = QApplication.instance()
+    if _qt_translator is not None:
+        app.removeTranslator(_qt_translator)
+        _qt_translator = None
+    translator = QTranslator(app)
+    if code != "en" and translator.load(
+            f"qtbase_{code}", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(translator)
+        _qt_translator = translator
+
+
 class MainWindow(QMainWindow):
+    language_changed = Signal(str)  # the window has closed: open another one in this language
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -70,7 +148,7 @@ class MainWindow(QMainWindow):
         cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
         os.makedirs(cache_dir, exist_ok=True)
 
-        # le etichette sono dati dell'utente: non vanno nella cache, che il sistema può svuotare
+        # tags are user data: they don't go in the cache, which the system may empty
         data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
         self.tags = Tags(os.path.join(data_dir, "tags.sqlite"), self)
         self.faces = FaceService(data_dir, self.tags, self.settings, self)
@@ -92,8 +170,8 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(18, 18))
-        for text, icon in (("Libreria", library_icon()), ("Organizza", organize_icon()),
-                           ("Persone", people_icon())):
+        for text, icon in ((tr("Library"), library_icon()), (tr("Organize"), organize_icon()),
+                           (tr("People"), people_icon())):
             QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.library)
@@ -108,13 +186,13 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.nav)
         lay.addWidget(self.pages, 1)
         self.setCentralWidget(central)
-        # sempre visibile in basso a destra: i messaggi di stato non la coprono
+        # always visible at the bottom right: status messages don't cover it
         self.version_label = QLabel(f"v{__version__}")
         self.version_label.setObjectName("version")
-        self.version_label.setToolTip(f"{APP_NAME}, versione {__version__}")
+        self.version_label.setToolTip(tr("{app}, version {version}", app=APP_NAME, version=__version__))
         self.statusBar().addPermanentWidget(self.version_label)
         self.update_task: Task | None = None
-        self.install_task: Task | None = None  # download e preparazione di un aggiornamento
+        self.install_task: Task | None = None  # download and preparation of an update
         self._build_menus()
 
         geo = self.settings.value("geometry")
@@ -125,9 +203,12 @@ class MainWindow(QMainWindow):
 
         root = self.settings.value("library_root", "")
         self.nav.setCurrentRow(0 if root else 1)
-        self.library.load(root)  # se non è raggiungibile (es. disco scollegato) la pagina lo dice
+        self.library.load(root)  # if it can't be reached (e.g. disconnected drive) the page says so
         if self.settings.value("updates/auto", True, type=bool):
-            QTimer.singleShot(3000, lambda: self.check_updates(manual=False))
+            timer = QTimer(self)  # owned by the window: it stops if the window is replaced
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self.check_updates(manual=False))
+            timer.start(3000)
 
     # --- menu --------------------------------------------------------------
     def _build_menus(self):
@@ -139,28 +220,50 @@ class MainWindow(QMainWindow):
             if shortcut:
                 a.setShortcut(QKeySequence(shortcut))
             if role is not None:
-                a.setMenuRole(role)  # su macOS finisce nel menu dell'app
+                a.setMenuRole(role)  # on macOS it ends up in the app menu
             menu.addAction(a)
             return a
 
-        file_m = mb.addMenu("File")
-        action(file_m, "Scegli la cartella della libreria…", self._choose_library, "Ctrl+O")
-        action(file_m, "Aggiorna la libreria", lambda: self.library.refresh())
+        file_m = mb.addMenu(tr("File"))
+        action(file_m, tr("Choose the library folder…"), self._choose_library, "Ctrl+O")
+        action(file_m, tr("Refresh the library"), lambda: self.library.refresh())
         file_m.addSeparator()
-        action(file_m, "Preferenze…", self.show_preferences, QKeySequence.StandardKey.Preferences,
+        lang_m = file_m.addMenu(tr("Language"))
+        self.lang_actions = QActionGroup(self)
+        for code, name in LANGUAGES.items():
+            a = action(lang_m, name, lambda _=False, code=code: self.change_language(code))
+            a.setCheckable(True)
+            a.setChecked(code == language())
+            a.setData(code)
+            self.lang_actions.addAction(a)
+        action(file_m, tr("Preferences…"), self.show_preferences, QKeySequence.StandardKey.Preferences,
                QAction.MenuRole.PreferencesRole)
         file_m.addSeparator()
-        action(file_m, "Esci", self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
+        action(file_m, tr("Exit"), self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
 
-        view_m = mb.addMenu("Vista")
-        for i, name in enumerate(("Libreria", "Organizza", "Persone")):
+        view_m = mb.addMenu(tr("View"))
+        for i, name in enumerate((tr("Library"), tr("Organize"), tr("People"))):
             action(view_m, name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
 
-        help_m = mb.addMenu("Aiuto")
-        action(help_m, "Scorciatoie da tastiera", self.show_shortcuts, "Ctrl+/")
-        action(help_m, "Controlla aggiornamenti…", lambda: self.check_updates(manual=True),
+        help_m = mb.addMenu(tr("Help"))
+        action(help_m, tr("Keyboard shortcuts"), self.show_shortcuts, "Ctrl+/")
+        action(help_m, tr("Check for updates…"), lambda: self.check_updates(manual=True),
                role=QAction.MenuRole.ApplicationSpecificRole)
-        action(help_m, f"Informazioni su {APP_NAME}", self.show_about, role=QAction.MenuRole.AboutRole)
+        action(help_m, tr("About {app}", app=APP_NAME), self.show_about, role=QAction.MenuRole.AboutRole)
+
+    def change_language(self, code: str):
+        """Every text is set when the window is built: close it and open a new one. Closing asks for
+        confirmation if a task is running, and the user can refuse."""
+        if code == language():
+            return
+        QApplication.setQuitOnLastWindowClosed(False)
+        if not self.close():
+            QApplication.setQuitOnLastWindowClosed(True)
+            for a in self.lang_actions.actions():
+                a.setChecked(a.data() == language())
+            return
+        self.settings.setValue("language", code)
+        self.language_changed.emit(code)
 
     def _choose_library(self):
         self.nav.setCurrentRow(0)
@@ -168,18 +271,17 @@ class MainWindow(QMainWindow):
 
     def show_about(self):
         QMessageBox.about(
-            self, f"Informazioni su {APP_NAME}",
-            f"<h3>{APP_NAME}</h3><p>Versione {__version__}</p>"
-            "<p>Organizza e sfoglia le tue foto in locale, senza cloud. Volti, etichette e foto private "
-            "restano sul tuo computer.</p>")
+            self, tr("About {app}", app=APP_NAME),
+            tr("<h3>{app}</h3><p>Version {version}</p><p>Organize and browse your photos locally, with no cloud. "
+               "Faces, tags and private photos stay on your computer.</p>", app=APP_NAME, version=__version__))
 
     def show_shortcuts(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("Scorciatoie da tastiera")
+        dlg.setWindowTitle(tr("Keyboard shortcuts"))
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(24, 20, 24, 16)
         lay.setSpacing(4)
-        for title, rows in SHORTCUTS:
+        for title, rows in shortcuts():
             head = QLabel(f"<b>{title}</b>")
             lay.addSpacing(8)
             lay.addWidget(head)
@@ -200,13 +302,13 @@ class MainWindow(QMainWindow):
 
     def show_preferences(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("Preferenze")
+        dlg.setWindowTitle(tr("Preferences"))
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(24, 20, 24, 16)
-        auto = QCheckBox("Controlla automaticamente se ci sono aggiornamenti")
+        auto = QCheckBox(tr("Automatically check for updates"))
         auto.setChecked(self.settings.value("updates/auto", True, type=bool))
-        note = QLabel("Una volta al giorno, all'avvio, l'app chiede a GitHub qual è l'ultima versione. "
-                      "Non viene inviato nessun dato personale.")
+        note = QLabel(tr("Once a day, at startup, the app asks GitHub which version is the latest. No personal "
+                         "data is sent."))
         note.setWordWrap(True)
         note.setObjectName("hint")
         lay.addWidget(auto)
@@ -221,10 +323,10 @@ class MainWindow(QMainWindow):
             self.settings.setValue("updates/auto", auto.isChecked())
         dlg.deleteLater()
 
-    # --- aggiornamenti -------------------------------------------------------
+    # --- updates -------------------------------------------------------------
     def check_updates(self, manual: bool):
-        """Chiede a GitHub l'ultima versione. Automatico: al massimo una volta al giorno e in
-        silenzio se non c'è niente di nuovo o la rete non risponde."""
+        """Asks GitHub for the latest version. Automatic: at most once a day, and silent if there is
+        nothing new or the network doesn't answer."""
         from .core import updates
         if self.update_task and self.update_task.running():
             return
@@ -236,7 +338,7 @@ class MainWindow(QMainWindow):
         self.update_task.finished.connect(lambda rel: self._on_update_info(rel, manual))
         self.update_task.failed.connect(lambda msg: self._on_update_failed(msg, manual))
         if manual:
-            self.statusBar().showMessage("Controllo degli aggiornamenti…")
+            self.statusBar().showMessage(tr("Checking for updates…"))
         self.update_task.start()
 
     def _on_update_info(self, rel, manual: bool):
@@ -245,28 +347,32 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
         if not updates.is_newer(rel.version, __version__):
             if manual:
-                QMessageBox.information(self, "Aggiornamenti", f"Hai già l'ultima versione ({__version__}).")
+                QMessageBox.information(self, tr("Updates"), tr("You already have the latest version "
+                                                                  "({version}).", version=__version__))
             return
         bundle = selfupdate.current_bundle()
         asset = updates.asset_for(rel) if bundle else None
         installable = bool(asset) and selfupdate.can_replace(bundle)
-        box = QMessageBox(QMessageBox.Icon.Information, "Aggiornamento disponibile",
-                          f"È disponibile {APP_NAME} {rel.version} (hai la {__version__}).", parent=self)
+        box = QMessageBox(QMessageBox.Icon.Information, tr("Update available"),
+                          tr("{app} {new} is available (you have {current}).",
+                             app=APP_NAME, new=rel.version, current=__version__), parent=self)
         if installable:
-            box.setInformativeText(f"L'aggiornamento ({asset.size / 1e6:.0f} MB) viene scaricato e installato "
-                                   "dall'app, che poi si riavvia. Etichette, volti e impostazioni restano.")
+            box.setInformativeText(tr("The update ({size} MB) is downloaded and installed by the app, which then "
+                                      "restarts. Tags, faces and settings are kept.",
+                                      size=f"{asset.size / 1e6:.0f}"))
         elif asset:
-            box.setInformativeText(f"Non è possibile sostituire l'app nella cartella «{os.path.dirname(bundle)}» "
-                                   "senza la password di amministratore: scarica la nuova versione dalla pagina "
-                                   "e trascinala al posto di questa. Etichette, volti e impostazioni restano.")
+            box.setInformativeText(tr("The app in the folder “{folder}” can't be replaced without the "
+                                      "administrator password: download the new version from the page and drag "
+                                      "it over this one. Tags, faces and settings are kept.",
+                                      folder=os.path.dirname(bundle)))
         else:
-            box.setInformativeText("Scarica il file per il tuo computer dalla pagina della versione, poi "
-                                   "sostituisci l'app. Etichette, volti e impostazioni restano.")
+            box.setInformativeText(tr("Download the file for your computer from the release page, then replace "
+                                      "the app. Tags, faces and settings are kept."))
         if rel.notes.strip():
             box.setDetailedText(rel.notes.strip())
-        install = box.addButton("Aggiorna ora", QMessageBox.ButtonRole.AcceptRole) if installable else None
-        page = box.addButton("Apri la pagina della versione", QMessageBox.ButtonRole.ActionRole)
-        later = box.addButton("Più tardi", QMessageBox.ButtonRole.RejectRole)
+        install = box.addButton(tr("Update now"), QMessageBox.ButtonRole.AcceptRole) if installable else None
+        page = box.addButton(tr("Open the release page"), QMessageBox.ButtonRole.ActionRole)
+        later = box.addButton(tr("Later"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(install or page)
         box.setEscapeButton(later)
         box.exec()
@@ -276,12 +382,12 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(rel.url))
 
     def install_update(self, rel, asset, bundle: str):
-        """Scarica la nuova versione, la verifica, la prepara accanto all'app e la installa alla chiusura."""
+        """Downloads the new version, verifies it, prepares it next to the app and installs it on exit."""
         from .core import selfupdate, updates
         if self.install_task and self.install_task.running():
             return
-        dlg = QProgressDialog("Scaricamento dell'aggiornamento…", "Annulla", 0, max(1, asset.size), self)
-        dlg.setWindowTitle("Aggiornamento")
+        dlg = QProgressDialog(tr("Downloading the update…"), tr("Cancel"), 0, max(1, asset.size), self)
+        dlg.setWindowTitle(tr("Update"))
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
@@ -303,31 +409,33 @@ class MainWindow(QMainWindow):
             if phase == "download":
                 dlg.setMaximum(max(1, total))
                 dlg.setValue(min(done, max(1, total)))
-                dlg.setLabelText(f"Scaricamento dell'aggiornamento… {done / 1e6:.0f} di {total / 1e6:.0f} MB")
+                dlg.setLabelText(tr("Downloading the update… {done} of {total} MB",
+                                    done=f"{done / 1e6:.0f}", total=f"{total / 1e6:.0f}"))
             else:
-                dlg.setCancelButton(None)  # la copia dell'app non si interrompe a metà
+                dlg.setCancelButton(None)  # copying the app can't be interrupted halfway
                 dlg.setRange(0, 0)
-                dlg.setLabelText("Preparazione della nuova versione…")
+                dlg.setLabelText(tr("Preparing the new version…"))
 
         def on_failed(msg):
             dlg.close()
-            box = QMessageBox(QMessageBox.Icon.Warning, "Aggiornamento",
-                              "Non è stato possibile installare l'aggiornamento.", parent=self)
-            box.setInformativeText(f"{msg}\n\nPuoi scaricare la nuova versione dalla pagina della versione.")
-            page = box.addButton("Apri la pagina della versione", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Chiudi", QMessageBox.ButtonRole.RejectRole)
+            box = QMessageBox(QMessageBox.Icon.Warning, tr("Update"),
+                              tr("The update could not be installed."), parent=self)
+            box.setInformativeText(tr("{msg}\n\nYou can download the new version from the release page.", msg=msg))
+            page = box.addButton(tr("Open the release page"), QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(tr("Close"), QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton() is page:
                 QDesktopServices.openUrl(QUrl(rel.url))
 
         def on_ready(staged):
             dlg.close()
-            box = QMessageBox(QMessageBox.Icon.Information, "Aggiornamento pronto",
-                              f"{APP_NAME} {rel.version} è pronto.", parent=self)
-            box.setInformativeText("Riavvia ora per usarlo. Se scegli «Alla chiusura», la nuova versione "
-                                   "viene installata quando chiudi l'app e sarà attiva al prossimo avvio.")
-            now = box.addButton("Riavvia ora", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Alla chiusura", QMessageBox.ButtonRole.RejectRole)
+            box = QMessageBox(QMessageBox.Icon.Information, tr("Update ready"),
+                              tr("{app} {version} is ready.", app=APP_NAME, version=rel.version), parent=self)
+            box.setInformativeText(tr("Restart now to use it. If you choose “On exit”, the new version is "
+                                      "installed when you close the app and will be active the next time you "
+                                      "open it."))
+            now = box.addButton(tr("Restart now"), QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(tr("On exit"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(now)
             box.exec()
             restart = box.clickedButton() is now
@@ -340,7 +448,7 @@ class MainWindow(QMainWindow):
             if restart:
                 self.close()
             else:
-                self.statusBar().showMessage(f"La versione {rel.version} verrà installata alla chiusura")
+                self.statusBar().showMessage(tr("Version {version} will be installed on exit", version=rel.version))
 
         self.install_task = Task(work)
         self.install_task.progress.connect(on_progress)
@@ -354,18 +462,18 @@ class MainWindow(QMainWindow):
     def _on_update_failed(self, msg: str, manual: bool):
         if manual:
             self.statusBar().clearMessage()
-            if "404" in msg:  # nessuna release pubblica su GitHub
-                msg = "Non c'è ancora nessuna versione pubblicata."
-            QMessageBox.warning(self, "Aggiornamenti",
-                                f"Non è stato possibile controllare gli aggiornamenti.\n\n{msg}")
+            if "404" in msg:  # no public release on GitHub
+                msg = tr("No version has been published yet.")
+            QMessageBox.warning(self, tr("Updates"),
+                                tr("Could not check for updates.\n\n{msg}", msg=msg))
 
     def _after_organize(self, source: str, dest: str):
         root = self.library.root
         if not root:
             self.library.load(dest, quiet=True)
             return
-        # la libreria cambia se dei file sono entrati (destinazione) o usciti (origine): basta
-        # che una delle due cartelle si sovrapponga alla libreria, sopra o sotto la sua radice
+        # the library changes if files came in (destination) or went out (source): it's enough that
+        # one of the two folders overlaps the library, above or below its root
         if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
             self.library.load(root, quiet=True)
 
@@ -378,44 +486,44 @@ class MainWindow(QMainWindow):
         self.faces.changed.emit()
 
     def _after_move(self, pairs: list):
-        # una foto resa privata non deve comparire in Persone: i suoi volti vengono dimenticati
-        # (le etichette restano). Se torna visibile, la prossima analisi li ritrova.
+        # a photo made private must not show up in People: its faces are forgotten (its tags stay).
+        # If it becomes visible again, the next analysis finds them.
         from .core.private import is_private
         self.faces.store.forget([src for src, dst in pairs if is_private(dst, self.library.root)])
         self.faces.store.move_keys([(src, dst) for src, dst in pairs if not is_private(dst, self.library.root)])
         self.faces.changed.emit()
 
     def _running_work(self) -> list[str]:
-        """Attivita' in corso che scrivono file o dati: chiudere le interromperebbe."""
+        """Running tasks that write files or data: closing would interrupt them."""
         work = []
         if self.organize.task and self.organize.task.running():
-            work.append("un'operazione in Organizza (spostamento e rinomina delle foto)")
+            work.append(tr("an operation in Organize (moving and renaming the photos)"))
         if self.people.task and self.people.task.running():
-            work.append("l'analisi dei volti")
+            work.append(tr("the face analysis"))
         if self.install_task and self.install_task.running():
-            work.append("lo scaricamento dell'aggiornamento")
+            work.append(tr("the download of the update"))
         return work
 
     def closeEvent(self, e):
         work = self._running_work()
         if work:
-            box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, "C'è un'attività in corso", parent=self)
-            box.setInformativeText(
-                f"È in corso {' e '.join(work)}.\n\nSe chiudi ora l'attività viene interrotta: "
-                "quello che è già stato fatto resta, il resto no.")
-            stop = box.addButton("Interrompi e chiudi", QMessageBox.ButtonRole.DestructiveRole)
-            keep = box.addButton("Continua", QMessageBox.ButtonRole.RejectRole)
+            box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, tr("A task is in progress"), parent=self)
+            box.setInformativeText(tr(
+                "In progress: {work}.\n\nIf you close now it is interrupted: "
+                "what has already been done stays, the rest doesn't.", work=", ".join(work)))
+            stop = box.addButton(tr("Interrupt and close"), QMessageBox.ButtonRole.DestructiveRole)
+            keep = box.addButton(tr("Continue"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(keep)
             box.setEscapeButton(keep)
             box.exec()
             if box.clickedButton() is not stop:
-                e.ignore()   # resta aperta e l'attivita' continua
+                e.ignore()   # the window stays open and the task goes on
                 return
-        # ferma tutto e aspetta che i thread abbiano finito, prima di chiudere i database
+        # stop everything and wait for the threads to finish before closing the databases
         tasks = [t for t in (self.organize.task, self.people.task, self.library.task, self.update_task,
                                   self.install_task) if t]
         for t in tasks:
-            t.blockSignals(True)   # niente riepiloghi o dialoghi da un'attivita' interrotta
+            t.blockSignals(True)   # no summaries or dialogs from an interrupted task
             t.cancel()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -431,7 +539,7 @@ class MainWindow(QMainWindow):
 
 
 def main() -> int:
-    # i log di FFmpeg (miniature dei video) non servono all'utente
+    # the FFmpeg logs (video thumbnails) are of no use to the user
     os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia*=false")
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
@@ -444,6 +552,23 @@ def main() -> int:
     icon = resource_path("icon.png")
     if os.path.exists(icon):
         app.setWindowIcon(QIcon(icon))
-    w = MainWindow()
-    w.show()
+    apply_language(initial_language(QSettings()))
+    windows = []
+
+    def open_window() -> MainWindow:
+        w = MainWindow()
+        # queued: the old window is deleted after its own menu action has finished
+        w.language_changed.connect(change_language, Qt.ConnectionType.QueuedConnection)
+        windows.append(w)
+        w.show()
+        return w
+
+    def change_language(code: str):
+        apply_language(code)
+        old = windows.pop()
+        open_window().nav.setCurrentRow(old.nav.currentRow())
+        old.deleteLater()
+        app.setQuitOnLastWindowClosed(True)
+
+    open_window()
     return app.exec()

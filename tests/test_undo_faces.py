@@ -1,4 +1,4 @@
-"""Persone: «Annulla ultima azione» rimette volti, persone ed etichette com'erano."""
+"""People: “Undo last action” puts faces, people and tags back as they were."""
 import numpy as np
 import pytest
 
@@ -16,11 +16,11 @@ def env(qapp, tmp_path):
     s = FaceService(str(tmp_path / "data"), Tags(str(tmp_path / "tags.sqlite")), settings)
     s.paths = [str(tmp_path / f"{i}.jpg") for i in range(6)]
     s.ids = [add(s, p, i) for i, p in enumerate(s.paths)]
-    s.tags.add(s.paths[:3], "Mare")
+    s.tags.add(s.paths[:3], "Sea")
     s.anna = s.assign_new(s.ids[:2], "Anna").id
     s.bea = s.assign_new([s.ids[2]], "Bea").id
-    s.tags.add([s.paths[5]], "Anna")   # etichetta messa a mano su una foto senza volti di Anna
-    s.tags.add(s.paths[:2], "Dopo")    # l'ordine delle etichette deve restare questo
+    s.tags.add([s.paths[5]], "Anna")   # tag set by hand on a photo without Anna's faces
+    s.tags.add(s.paths[:2], "After")    # the order of the tags must stay this one
     yield s
     s.store.close()
     s.tags.store.close()
@@ -36,15 +36,15 @@ def state(s):
 
 
 ACTIONS = {
-    "nome nuovo": lambda s: s.assign_new(s.ids[3:5], "Carla"),
-    "nome esistente": lambda s: s.assign(s.ids[3:5], s.anna),
+    "new name": lambda s: s.assign_new(s.ids[3:5], "Carla"),
+    "existing name": lambda s: s.assign(s.ids[3:5], s.anna),
     "omonima": lambda s: s.assign_new(s.ids[3:5], "Anna"),
-    "ignora sconosciuti": lambda s: s.ignore(s.ids[3:5]),
-    "ignora di una persona": lambda s: s.ignore(s.ids[:1]),
-    "non è lei": lambda s: s.unassign(s.ids[:2]),
+    "ignore unknown faces": lambda s: s.ignore(s.ids[3:5]),
+    "ignore a person's face": lambda s: s.ignore(s.ids[:1]),
+    "not this person": lambda s: s.unassign(s.ids[:2]),
     "sposta": lambda s: s.move(s.ids[:1], s.bea),
     "rinomina": lambda s: s.rename(s.anna, "Annalisa"),
-    "solo maiuscole": lambda s: s.rename(s.anna, "ANNA"),
+    "only case": lambda s: s.rename(s.anna, "ANNA"),
     "unisci": lambda s: s.merge(s.anna, s.bea),
     "elimina": lambda s: s.delete_person(s.anna),
     "copertina": lambda s: s.set_cover(s.anna, s.ids[1]),
@@ -59,7 +59,7 @@ def test_undo_restores_everything(env, name):
     assert env.undo_text()
     assert env.undo()
     assert state(env) == before
-    assert env.undo_text() == "" and env.undo() == ""  # solo l'ultima
+    assert env.undo_text() == "" and env.undo() == ""  # only the last one
     assert state(env) == before
 
 
@@ -67,16 +67,16 @@ def test_only_the_last_action(env):
     env.ignore([env.ids[3]])
     middle = state(env)
     env.assign_new([env.ids[4]], "Carla")
-    assert env.undo() == "1 volto assegnato a «Carla»"
+    assert env.undo() == "1 face assigned to “Carla”"
     assert state(env) == middle
     assert env.undo() == ""
-    assert env.assign_new([env.ids[4]], "Carla").label == "Carla"  # il nome è di nuovo libero
+    assert env.assign_new([env.ids[4]], "Carla").label == "Carla"  # the name is free again
 
 
 def test_later_changes_are_kept(env, tmp_path):
-    """Volti riconosciuti da un'analisi e preferiti messi dopo l'azione non si perdono."""
+    """Faces recognized by an analysis and favorites set after the action aren't lost."""
     env.rename(env.anna, "Annalisa")
-    new_path = str(tmp_path / "nuova.jpg")
+    new_path = str(tmp_path / "new.jpg")
     fid = add(env, new_path, 0)
     env.store.auto_assign([fid], 0.45)
     env.apply_matches([(env.store.key(new_path), env.anna)])
@@ -124,7 +124,7 @@ def test_buttons(env, qapp):
     dlg._merged_from, dlg.pid = env.anna, env.bea
     dlg.refresh()
     page.refresh()
-    assert page.undo_btn.isEnabled() and page.last_action.text() == "Persona «Anna» unita a «Bea»"
+    assert page.undo_btn.isEnabled() and page.last_action.text() == "Person “Anna” merged with “Bea”"
     dlg.undo_btn.click()
     assert dlg.pid == env.anna and not dlg.undo_btn.isEnabled() and state(env) == before
     env.ignore([env.ids[3]])

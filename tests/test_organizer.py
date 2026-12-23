@@ -19,22 +19,22 @@ def test_full_flow_moves_and_renames(make_photo, tmp_path):
     res = organizer.execute(opts, plan, [])
     assert not res.errors
     dst = tmp_path / "dst"
-    assert sorted(os.listdir(dst / "2023" / "Marzo")) == ["Marzo_2023.jpg", "Marzo_2023_1.jpg"]
-    assert os.listdir(dst / "2022" / "Dicembre") == ["Dicembre_2022.jpg"]
+    assert sorted(os.listdir(dst / "2023" / "March")) == ["March_2023.jpg", "March_2023_1.jpg"]
+    assert os.listdir(dst / "2022" / "December") == ["December_2022.jpg"]
     assert os.listdir(tmp_path / "src") == []
 
 
 def test_no_overwrite_of_existing_destination(make_photo, tmp_path):
     make_photo("x.jpg", datetime(2023, 3, 1))
-    existing = tmp_path / "dst" / "2023" / "Marzo"
+    existing = tmp_path / "dst" / "2023" / "March"
     existing.mkdir(parents=True)
-    (existing / "Marzo_2023.jpg").write_bytes(b"vecchia")
+    (existing / "March_2023.jpg").write_bytes(b"old")
     opts = _opts(tmp_path, find_duplicates=False, copy=True)
     plan = organizer.plan(opts, organizer.analyze(opts).items)
-    assert os.path.basename(plan[0].target) == "Marzo_2023_1.jpg"
+    assert os.path.basename(plan[0].target) == "March_2023_1.jpg"
     organizer.execute(opts, plan, [])
-    assert (existing / "Marzo_2023.jpg").read_bytes() == b"vecchia"
-    assert os.path.exists(tmp_path / "src" / "x.jpg")  # copia: l'originale resta
+    assert (existing / "March_2023.jpg").read_bytes() == b"old"
+    assert os.path.exists(tmp_path / "src" / "x.jpg")  # copy: the original stays
 
 
 def test_duplicates_and_default_keep(make_photo, tmp_path):
@@ -55,18 +55,18 @@ def test_duplicates_and_default_keep(make_photo, tmp_path):
 def test_compare_with_destination(make_photo, tmp_path):
     a = make_photo("a.jpg", datetime(2023, 1, 1), pattern=True)
     (tmp_path / "dst" / "old").mkdir(parents=True)
-    shutil.copy(a, tmp_path / "dst" / "old" / "copia.jpg")
+    shutil.copy(a, tmp_path / "dst" / "old" / "copy.jpg")
     opts = _opts(tmp_path, compare_destination=True)
     an = organizer.analyze(opts)
     assert len(an.groups) == 1
     keep = organizer.default_keep(an.groups[0])
-    assert keep == {str(tmp_path / "dst" / "old" / "copia.jpg")}
+    assert keep == {str(tmp_path / "dst" / "old" / "copy.jpg")}
 
 
 def test_destination_inside_source_is_skipped(make_photo, tmp_path):
     make_photo("a.jpg", datetime(2023, 1, 1))
-    make_photo("old.jpg", datetime(2020, 1, 1), folder=tmp_path / "src" / "Foto" / "2020")
-    opts = organizer.Options(str(tmp_path / "src"), str(tmp_path / "src" / "Foto"),
+    make_photo("old.jpg", datetime(2020, 1, 1), folder=tmp_path / "src" / "Photos" / "2020")
+    opts = organizer.Options(str(tmp_path / "src"), str(tmp_path / "src" / "Photos"),
                              find_duplicates=False)
     names = [i.name for i in organizer.analyze(opts).items]
     assert names == ["a.jpg"]
@@ -80,23 +80,23 @@ def test_organize_by_tag_first_and_untagged(make_photo, tmp_path):
     make_photo("a.jpg", datetime(2023, 3, 1))
     make_photo("b.jpg", datetime(2023, 4, 1), color=(1, 2, 3), pattern=True)
     make_photo("c.jpg", datetime(2023, 5, 1), color=(9, 200, 9), size=(90, 30))
-    opts = _opts(tmp_path, find_duplicates=False, folder_template="{anno}/{etichetta}",
-                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"], "b.jpg": ["Estate"]}),
-                 untagged_folder="Senza etichetta")
+    opts = _opts(tmp_path, find_duplicates=False, folder_template="{year}/{tag}",
+                 tag_lookup=_tags({"a.jpg": ["Sea", "Summer"], "b.jpg": ["Summer"]}),
+                 untagged_folder="Untagged")
     plan = organizer.plan(opts, organizer.analyze(opts).items)
     rel = sorted(os.path.relpath(a.target, opts.destination).replace(os.sep, "/") for a in plan)
-    assert rel == ["2023/Estate/Aprile_2023.jpg", "2023/Mare/Marzo_2023.jpg",
-                   "2023/Senza etichetta/Maggio_2023.jpg"]
+    assert rel == ["2023/Sea/March_2023.jpg", "2023/Summer/April_2023.jpg",
+                   "2023/Untagged/May_2023.jpg"]
 
 
 def test_multi_tag_goes_only_to_first_tag_folder(make_photo, tmp_path):
     make_photo("a.jpg", datetime(2023, 3, 1))
-    opts = _opts(tmp_path, find_duplicates=False, folder_template="{anno}/{mese_nome}/{etichetta}",
-                 tag_lookup=_tags({"a.jpg": ["Mare", "Estate"]}))
+    opts = _opts(tmp_path, find_duplicates=False, folder_template="{year}/{month_name}/{tag}",
+                 tag_lookup=_tags({"a.jpg": ["Sea", "Summer"]}))
     plan = organizer.plan(opts, organizer.analyze(opts).items)
-    assert len(plan) == 1  # mai copie: una sola destinazione, la prima etichetta inserita
+    assert len(plan) == 1  # never copies: a single destination, the first tag added
     res = organizer.execute(opts, plan, [])
     assert not res.errors
-    dst = tmp_path / "dst" / "2023" / "Marzo"
-    assert os.listdir(dst) == ["Mare"]
+    dst = tmp_path / "dst" / "2023" / "March"
+    assert os.listdir(dst) == ["Sea"]
     assert os.listdir(tmp_path / "src") == []

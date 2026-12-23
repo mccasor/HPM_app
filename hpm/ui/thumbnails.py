@@ -1,5 +1,5 @@
-"""Fornitore di miniature asincrono: foto via Pillow in un pool di thread (prima le richieste
-più recenti, cioè quelle visibili), video via QtMultimedia un fotogramma alla volta."""
+"""Asynchronous thumbnail provider: photos via Pillow in a thread pool (the most recent requests
+first, i.e. the visible ones), videos via QtMultimedia one frame at a time."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,7 @@ from ..core import thumbs
 from ..core.media import is_video
 
 _MAX_PENDING = 400
-_MEM_BYTES = 200 * 1024 * 1024  # tetto della cache in memoria (una miniatura 360×270 pesa ~390 KB)
+_MEM_BYTES = 200 * 1024 * 1024  # limit of the in-memory cache (a 360×270 thumbnail takes ~390 KB)
 
 
 def _pixmap_bytes(pm: QPixmap) -> int:
@@ -21,7 +21,7 @@ def _pixmap_bytes(pm: QPixmap) -> int:
 
 
 class _Relay(QObject):
-    done = Signal(str, str)  # percorso originale, percorso miniatura ("" se fallita)
+    done = Signal(str, str)  # original path, thumbnail path ("" if it failed)
 
 
 class _Worker(QRunnable):
@@ -49,8 +49,8 @@ class ThumbnailProvider(QObject):
         os.makedirs(cache_dir, exist_ok=True)
         self._mem: OrderedDict[str, QPixmap] = OrderedDict()
         self._mem_bytes = 0
-        # miniature non riuscite, con la data di modifica del file di allora: se il file cambia
-        # (es. era ancora in copia) si riprova
+        # failed thumbnails, with the modification date the file had then: if the file changes
+        # (e.g. it was still being copied) it is tried again
         self._failed: dict[str, float | None] = {}
         self._queued: set[str] = set()
         self._stack: list[tuple[str, float]] = []
@@ -74,7 +74,7 @@ class ThumbnailProvider(QObject):
         if path in self._failed:
             if mtime is None or mtime == self._failed[path]:
                 return None
-            del self._failed[path]  # il file è cambiato: si riprova
+            del self._failed[path]  # the file has changed: try again
         if mtime is None:
             try:
                 mtime = os.path.getmtime(path)
@@ -95,13 +95,13 @@ class ThumbnailProvider(QObject):
         return None
 
     def invalidate(self, path: str):
-        """Il file è cambiato (es. ruotato): la miniatura va rifatta."""
+        """The file has changed (e.g. rotated): the thumbnail must be made again."""
         self._forget(path)
         self._failed.pop(path, None)
 
     def discard(self, path: str, mtime: float):
-        """Il file non deve lasciare tracce (es. reso privato): miniatura via dalla memoria e dal
-        disco. `mtime` è la data di modifica con cui era stata creata."""
+        """The file must leave no traces (e.g. made private): its thumbnail is removed from memory and
+        from disk. `mtime` is the modification date it was created with."""
         self.invalidate(path)
         try:
             os.remove(thumbs.cache_path(self.cache_dir, path, mtime))
@@ -109,7 +109,7 @@ class ThumbnailProvider(QObject):
             pass
 
     def retry_failed(self):
-        """Alla rilettura della libreria si riprovano tutte le miniature non riuscite."""
+        """When the library is read again, all the failed thumbnails are tried again."""
         self._failed.clear()
 
     def is_failed(self, path: str) -> bool:
@@ -118,7 +118,7 @@ class ThumbnailProvider(QObject):
     def _push(self, path: str, mtime: float):
         with self._lock:
             self._stack.append((path, mtime))
-            if len(self._stack) > _MAX_PENDING:  # le più vecchie non sono più a schermo
+            if len(self._stack) > _MAX_PENDING:  # the oldest ones are no longer on screen
                 for old, _ in self._stack[: len(self._stack) - _MAX_PENDING]:
                     self._queued.discard(old)
                 del self._stack[: len(self._stack) - _MAX_PENDING]
@@ -145,7 +145,7 @@ class ThumbnailProvider(QObject):
         self._mem[path] = pm
         self._mem_bytes += _pixmap_bytes(pm)
         while self._mem_bytes > _MEM_BYTES and len(self._mem) > 1:
-            _, old = self._mem.popitem(last=False)  # la meno usata di recente
+            _, old = self._mem.popitem(last=False)  # the least recently used
             self._mem_bytes -= _pixmap_bytes(old)
 
     def memory_bytes(self) -> int:
@@ -171,7 +171,7 @@ class ThumbnailProvider(QObject):
 
 
 class _VideoGrabber(QObject):
-    """Estrae un fotogramma dai video con QMediaPlayer (in sequenza, nel thread principale)."""
+    """Extracts a frame from videos with QMediaPlayer (one after another, in the main thread)."""
 
     TIMEOUT_MS = 5000
 
@@ -213,7 +213,7 @@ class _VideoGrabber(QObject):
                 self.provider._on_done(p, "")
             self.queue.clear()
             return
-        self.current = self.queue.pop()  # prima le richieste più recenti
+        self.current = self.queue.pop()  # the most recent requests first
         self._seeked = False
         self.timer.start()
         self.player.setSource(QUrl.fromLocalFile(self.current[0]))
@@ -234,7 +234,7 @@ class _VideoGrabber(QObject):
         if self.current is None or not frame.isValid():
             return
         if self.player.duration() > 3000 and self.player.position() < 500:
-            return  # aspettiamo il fotogramma dopo il salto (il primo è spesso nero)
+            return  # wait for the frame after the seek (the first one is often black)
         img = frame.toImage()
         if img.isNull():
             return

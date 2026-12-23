@@ -1,4 +1,4 @@
-"""Volti e foto aggiunte, spostate o tolte fuori da HPM; nomi sempre dati a mano in Persone."""
+"""Faces and photos added, moved or removed outside HPM; names always given by hand in People."""
 import os
 import shutil
 import time
@@ -39,12 +39,12 @@ def test_reanalysis_keeps_names_ignored_and_cover(store, make_photo):
     store.assign([a], anna)
     store.set_cover(anna, a)
     store.ignore([b])
-    # stessa foto ruotata: ordine diverso, impronte quasi uguali, un volto mai visto
+    # same photo rotated: different order, almost equal embeddings, a face never seen
     n = scan(store, p, det(0, 0, 0, 1), det(0, 1, 0.1), det(1, 0.1), det(0, 0, 1))
     got = [(f.person, f.ignored) for f in map(store.face, n)]
     assert got == [(None, False), (None, True), (anna, False), (None, False)]
     assert store.person(anna).cover == n[2]
-    scan(store, p)  # nessun volto trovato: nessun errore
+    scan(store, p)  # no face found: no error
     assert store.stats()[1] == 0
 
 
@@ -69,20 +69,20 @@ def test_doubtful_moves_are_left_alone(store, make_photo, tmp_path):
     data = open(p, "rb").read()
     os.remove(p)
     others = []
-    for i, end in enumerate((b"x", b"y")):  # stessa data e dimensione, contenuto diverso
+    for i, end in enumerate((b"x", b"y")):  # same date and size, different content
         q = tmp_path / "src" / f"o{i}.jpg"
         q.write_bytes(data[:-1] + end)
         os.utime(q, ns=(st.st_atime_ns, st.st_mtime_ns))
         others.append(str(q))
     assert store.relink(others) == 0
-    shutil.copy2(others[0], others[1])  # ora sono copie identiche
+    shutil.copy2(others[0], others[1])  # now they are identical copies
     assert store.relink(others) == 1
 
 
 def test_disconnected_disk_is_not_moved(store, make_photo, monkeypatch, tmp_path):
     p = make_photo("a.jpg")
     scan(store, p, det(1))
-    new = str(tmp_path / "copia.jpg")
+    new = str(tmp_path / "copy.jpg")
     os.rename(p, new)
     monkeypatch.setattr(fc, "volume_present", lambda _p: False)
     assert store.relink([new]) == 0
@@ -112,14 +112,14 @@ def test_names_by_hand(store, make_photo, auto):
     assert store.stats()[2] == (0 if auto else 1)
 
 
-# --- interfaccia -------------------------------------------------------------------------------
+# --- interface ---------------------------------------------------------------------------------
 
 
 def wait(pred, timeout=10.0):
     from PySide6.QtWidgets import QApplication
     end = time.time() + timeout
     while not pred():
-        assert time.time() < end, "tempo scaduto"
+        assert time.time() < end, "timed out"
         QApplication.processEvents()
         time.sleep(0.01)
 
@@ -171,25 +171,25 @@ def test_whole_flow(pages, make_photo, tmp_path, monkeypatch):
     faces = [f for g in service.store.unknown_groups(0.45) for f in g]
     anna = service.assign_new(faces, "Anna").id
 
-    # una aggiunta, una rinominata, una eliminata
+    # one added, one renamed, one deleted
     os.rename(a, root / "rinominata.jpg")
     os.remove(b)
     c = make_photo("c.jpg", folder=root, color=(9, 99, 9), size=(90, 60))
     load(lib, root)
     assert not lib.analyze_b.isHidden() and lib.to_analyze == [c]
-    assert lib.analyze_b.text() == "Analizza la nuova (1)"
+    assert lib.analyze_b.text() == "Analyze the new one (1)"
     assert service.store.labels_of_key(str(root / "rinominata.jpg")) == ["Anna"]
     assert service.tags.tags_of(str(root / "rinominata.jpg")) == ["Anna"]
 
     lib.analyze_b.click()
     wait(lambda: people.task is None)
     assert lib.analyze_b.isHidden()
-    assert service.store.labels_of_key(c) == [] and service.store.stats()[2] == 1  # il nome lo dà l'utente
+    assert service.store.labels_of_key(c) == [] and service.store.stats()[2] == 1  # the user gives the name
     assert people.tabs.checkedId() == 1
 
     people.refresh()
     assert not people.gone_bar.isHidden()
-    assert people.gone_label.text() == "1 foto analizzata non è più nella libreria · 1 volto"
+    assert people.gone_label.text() == "1 analyzed photo is no longer in the library · 1 face"
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
     people.gone_btn.click()
     assert service.store.stats()[1] == 3

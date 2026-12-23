@@ -1,4 +1,4 @@
-"""Sezione Persone: volti riconosciuti, volti da identificare, nomi e correzioni."""
+"""People section: recognized faces, faces to identify, names and corrections."""
 from __future__ import annotations
 
 import os
@@ -12,57 +12,59 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QMessageBox, QPushButton, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
+from ..i18n import tr, trn
 from ..core import faces as fc
 from ..core.fsutil import real_path
 from ..core.tags import clean_name
 from .tags_ui import Tags
 from .tasks import Task
-from .widgets import ProgressBar, run_modal, segmented
+from .widgets import ProgressBar, face_count, photo_count, run_modal, segmented
 
 
-REFRESH_DELAY_MS = 150  # attesa per raccogliere più modifiche in un solo aggiornamento
-FILL_BATCH = 200        # gruppi aggiunti alla lista «Da identificare» per volta
-
-
-def count_faces(n: int, one: str, many: str) -> str:
-    return f"1 volto {one}" if n == 1 else f"{n} volti {many}"
+REFRESH_DELAY_MS = 150  # wait to gather several changes into a single update
+FILL_BATCH = 200        # groups added to the “To identify” list at a time
 
 
 @dataclass
 class UndoStep:
-    """Che cosa ha cambiato l'ultima azione sui volti (solo le differenze)."""
+    """What the last action on faces changed (only the differences)."""
     text: str
     files_version: int
-    persons: dict      # id: (nome, etichetta, copertina) di prima, None se la persona è nuova
-    faces: dict        # id: (prima, dopo)
-    renamed: list      # [(etichetta nuova, etichetta vecchia)]
-    created: list      # etichette delle persone nuove
-    restored: list     # etichette che l'azione ha tolto e che l'annullamento fa tornare
+    persons: dict      # id: (name, label, cover) as it was, None if the person is new
+    faces: dict        # id: (before, after)
+    renamed: list      # [(new label, old label)]
+    created: list      # labels of the new people
+    restored: list     # labels that the action removed and that undoing brings back
     links_removed: dict
     links_added: list
 
 
 class FaceService(QObject):
-    """Volti + etichette: ogni modifica alle persone aggiorna le etichette delle foto."""
+    """Faces + tags: every change to people updates the tags of the photos."""
 
     changed = Signal()
-    busy_changed = Signal(bool)  # un'analisi dei volti (da Persone o da Organizza) è iniziata/finita
+    busy_changed = Signal(bool)  # a face analysis (from People or from Organize) has started/finished
 
     def __init__(self, data_dir: str, tags: Tags, settings: QSettings, parent=None):
         super().__init__(parent)
         self.tags = tags
         self.settings = settings
-        # prima si salvava il valore della soglia: con quelli nuovi conta il nome scelto
+        # the value of the threshold used to be saved: with the new ones what counts is the chosen name
         old = settings.value("faces/threshold")
         if old is not None:
-            names = {0.45: "Rigorosa", 0.38: "Normale", 0.32: "Permissiva"}
-            settings.setValue("faces/similarity", names.get(round(float(old), 2), "Normale"))
+            names = {0.45: "strict", 0.38: "normal", 0.32: "loose"}
+            settings.setValue("faces/similarity", names.get(round(float(old), 2), "normal"))
             settings.remove("faces/threshold")
+        # and the names used to be in Italian
+        name = {"Rigorosa": "strict", "Normale": "normal", "Permissiva": "loose"}.get(
+            settings.value("faces/similarity", ""))
+        if name:
+            settings.setValue("faces/similarity", name)
         self.store = fc.FaceStore(os.path.join(data_dir, "faces.sqlite"), os.path.join(data_dir, "faces"))
-        self.analysis: Task | None = None  # una sola analisi alla volta, chiunque l'abbia avviata
+        self.analysis: Task | None = None  # one analysis at a time, whoever started it
         self._undo: UndoStep | None = None
         self._in_action = False
-        self.missing: list[str] = []  # foto analizzate che nella libreria aperta non ci sono più
+        self.missing: list[str] = []  # analyzed photos that are no longer in the open library
 
     def is_busy(self) -> bool:
         return self.analysis is not None
@@ -74,11 +76,11 @@ class FaceService(QObject):
     def available(self) -> bool:
         return fc.models_available()
 
-    # --- annullamento dell'ultima azione ---
+    # --- undoing the last action ---
     @contextmanager
     def _action(self, text: str):
-        """Quello che cambia qui dentro è una sola azione, annullabile finché non se ne fa un'altra."""
-        if self._in_action:  # azione composta (es. sposta = togli + assegna)
+        """What changes in here is a single action, which can be undone until another one is made."""
+        if self._in_action:  # compound action (e.g. move = remove + assign)
             yield
             return
         self._in_action = True
@@ -115,20 +117,20 @@ class FaceService(QObject):
                         links_added=[p for p in links1 if p not in links])
 
     def undo_text(self) -> str:
-        """Descrizione dell'azione che si può annullare, "" se non ce n'è."""
+        """Description of the action that can be undone, "" if there is none."""
         s = self._undo
         if s is None:
             return ""
-        if s.files_version != self.store.files_version:  # foto spostate, eliminate o rianalizzate nel frattempo
+        if s.files_version != self.store.files_version:  # photos moved, deleted or analyzed again in the meantime
             self._undo = None
             return ""
         used = {n.casefold() for n in self.tags.all_names()}
-        if any(label.casefold() in used for label in s.restored):  # il nome ora è di un'altra etichetta
+        if any(label.casefold() in used for label in s.restored):  # the name now belongs to another tag
             return ""
         return s.text
 
     def undo(self) -> str:
-        """Annulla l'ultima azione (solo quella). Restituisce che cosa ha annullato, "" se niente."""
+        """Undoes the last action (only that one). Returns what it undid, "" if nothing."""
         with self.store.lock():
             text, s = self.undo_text(), self._undo
             if not text:
@@ -138,7 +140,7 @@ class FaceService(QObject):
             for new, old in s.renamed:
                 self.tags.rename(new, old)
             self.tags.restore_links(s.links_removed, s.links_added)
-            for label in s.created:  # altrimenti il nome resterebbe occupato da un'etichetta vuota
+            for label in s.created:  # otherwise the name would stay taken by an empty tag
                 self.tags.delete(label)
         self.changed.emit()
         return text
@@ -166,49 +168,53 @@ class FaceService(QObject):
 
     def assign(self, face_ids, pid: int):
         face_ids, label = list(face_ids), self._label(pid)
-        with self._action(count_faces(len(face_ids), "assegnato", "assegnati") + f" a «{label}»"):
+        with self._action(trn(len(face_ids), "1 face assigned to “{name}”", "{n} faces assigned to “{name}”",
+                              name=label)):
             self.tags.add(self.store.assign(face_ids, pid), label)
         self.changed.emit()
 
     def reserved_names(self) -> set[str]:
-        """Nomi delle etichette normali (non di persone): una persona non li prende mai, così
-        eliminare o rinominare una persona non tocca le etichette messe a mano."""
+        """Names of the ordinary tags (not of people): a person never takes them, so deleting or renaming
+        a person doesn't touch the tags set by hand."""
         persons = {p.label.casefold() for p in self.store.persons()}
         return {n for n in self.tags.all_names() if n.casefold() not in persons}
 
     def assign_new(self, face_ids, name: str) -> fc.Person:
         face_ids, reserved = list(face_ids), self.reserved_names()
         label = self.store.next_label(name, reserved)
-        with self._action(count_faces(len(face_ids), "assegnato", "assegnati") + f" a «{label}»"):
+        with self._action(trn(len(face_ids), "1 face assigned to “{name}”", "{n} faces assigned to “{name}”",
+                              name=label)):
             p = self.store.create_person(name, reserved)
             self.assign(face_ids, p.id)
         return p
 
     def unassign(self, face_ids):
         face_ids = list(face_ids)
-        with self._action(count_faces(len(face_ids), "rimesso", "rimessi") + " tra quelli da identificare"):
+        with self._action(trn(len(face_ids), "1 face put back among those to identify",
+                              "{n} faces put back among those to identify")):
             self._drop_labels(self.store.unassign(face_ids))
         self.changed.emit()
 
     def ignore(self, face_ids):
         face_ids = list(face_ids)
-        with self._action(count_faces(len(face_ids), "ignorato", "ignorati")):
+        with self._action(trn(len(face_ids), "1 face ignored", "{n} faces ignored")):
             self._drop_labels(self.store.ignore(face_ids))
         self.changed.emit()
 
     def move(self, face_ids, pid: int):
         face_ids = list(face_ids)
-        with self._action(count_faces(len(face_ids), "spostato", "spostati") + f" in «{self._label(pid)}»"):
+        with self._action(trn(len(face_ids), "1 face moved to “{name}”", "{n} faces moved to “{name}”",
+                              name=self._label(pid))):
             self._drop_labels(self.store.unassign(face_ids))
             self.assign(face_ids, pid)
 
     def set_cover(self, pid: int, face_id: int):
-        with self._action(f"Copertina di «{self._label(pid)}» cambiata"):
+        with self._action(tr("Cover of “{name}” changed", name=self._label(pid))):
             self.store.set_cover(pid, face_id)
         self.changed.emit()
 
     def rename(self, pid: int, name: str):
-        with self._action(f"Persona «{self._label(pid)}» rinominata in «{clean_name(name)}»"):
+        with self._action(tr("Person “{old}” renamed to “{new}”", old=self._label(pid), new=clean_name(name))):
             old, new = self.store.rename_person(pid, name, self.reserved_names())
             if old != new:
                 self.tags.rename(old, new)
@@ -216,13 +222,13 @@ class FaceService(QObject):
 
     def merge(self, src: int, dst: int):
         a, b = self.store.person(src).label, self.store.person(dst).label
-        with self._action(f"Persona «{a}» unita a «{b}»"):
+        with self._action(tr("Person “{a}” merged with “{b}”", a=a, b=b)):
             self.store.merge_persons(src, dst)
             self.tags.rename(a, b)
         self.changed.emit()
 
     def delete_person(self, pid: int):
-        with self._action(f"Persona «{self._label(pid)}» eliminata"):
+        with self._action(tr("Person “{name}” deleted", name=self._label(pid))):
             self.tags.delete(self.store.delete_person(pid))
         self.changed.emit()
 
@@ -231,12 +237,12 @@ class FaceService(QObject):
         self.changed.emit()
 
     def forget_missing(self):
-        """Toglie i volti delle foto che non esistono più (si ricontrolla: possono essere tornate)."""
+        """Removes the faces of the photos that no longer exist (checked again: they may be back)."""
         self.store.forget([k for k in self.missing if not os.path.exists(k)])
         self.set_missing([])
 
     def clear_all(self):
-        # un'analisi in corso riempirebbe di nuovo il database: prima la si ferma e la si aspetta
+        # a running analysis would fill the database again: stop it first and wait for it
         if self.analysis:
             self.analysis.cancel()
             self.analysis.wait(60)
@@ -245,21 +251,21 @@ class FaceService(QObject):
         self.set_missing([])
 
     def analyze_task(self, paths, auto: bool = True) -> Task | None:
-        """Il task che analizza `paths` (da avviare con start()), o None se un'altra analisi è in corso.
-        Con `auto` i volti che somigliano a persone note vengono associati da soli."""
+        """The task that analyzes `paths` (to start with start()), or None if another analysis is running.
+        With `auto` the faces that look like known people are linked by themselves."""
         if self.analysis is not None:
             return None
         paths = list(paths)
         threshold = self.threshold if auto else None
 
         def work(task):
-            engine = fc.FaceEngine()  # creato nel thread di lavoro
+            engine = fc.FaceEngine()  # created in the worker thread
             return fc.analyze_paths(engine, self.store, paths, threshold,
-                                    progress=lambda d, t: task.report("Riconoscimento dei volti", d, t),
+                                    progress=lambda d, t: task.report(tr("Recognizing faces"), d, t),
                                     cancelled=task.is_cancelled)
         task = Task(work)
         self.analysis = task
-        # collegati per primi: quando gli altri ricevono il risultato l'analisi risulta già finita
+        # connected first: when the others get the result the analysis is already marked as finished
         for sig in (task.finished, task.failed, task.cancelled_sig):
             sig.connect(lambda *_, t=task: self._analysis_over(t))
         self.busy_changed.emit(True)
@@ -310,14 +316,14 @@ def open_photo_of_face(store: fc.FaceStore, face_ids: list[int], current: int, p
         seen.add(f.key)
         if fid == current:
             idx = len(entries)
-        path = real_path(f.key)  # la chiave non ha le maiuscole e gli accenti veri del nome
+        path = real_path(f.key)  # the key doesn't have the real case and accents of the name
         entries.append(Entry(path, media_date(path), os.path.getmtime(path)))
     if entries:
         run_modal(Viewer(entries, idx, provider, parent, tags=tags))
 
 
 def undo_button(fn) -> QPushButton:
-    b = QPushButton("Annulla ultima azione")
+    b = QPushButton(tr("Undo last action"))
     b.setShortcut(QKeySequence(QKeySequence.StandardKey.Undo))
     b.clicked.connect(fn)
     return b
@@ -325,37 +331,41 @@ def undo_button(fn) -> QPushButton:
 
 def sync_undo_button(b: QPushButton, text: str):
     b.setEnabled(bool(text))
-    b.setToolTip(f"Annulla: {text}" if text else "Nessuna azione da annullare")
+    b.setToolTip(tr("Undo: {action}", action=text) if text else tr("No action to undo"))
 
 
 class ChoosePersonDialog(QDialog):
-    """Il nome esiste già: unire a una persona esistente o crearne una nuova (nome_1, nome_2…)."""
+    """The name already exists: merge with an existing person or create a new one (name_1, name_2…)."""
 
     def __init__(self, service: FaceService, name: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Nome già presente")
-        self.choice: int | None = None   # id persona con cui unire
+        self.setWindowTitle(tr("Name already in use"))
+        self.choice: int | None = None   # id of the person to merge with
         self.create_new = False
         store = service.store
         existing = store.persons_named(name)
         lay = QVBoxLayout(self)
-        intro = QLabel(f"Esiste già {'una persona' if len(existing) == 1 else str(len(existing)) + ' persone'} "
-                       f"chiamata «{name}». Vuoi unire questi volti oppure creare una nuova persona con lo "
-                       f"stesso nome?")
+        intro = QLabel(trn(
+            len(existing),
+            "There is already a person called “{name}”. Do you want to merge these faces with it, or create "
+            "a new person with the same name?",
+            "There are already {n} people called “{name}”. Do you want to merge these faces with one of them, "
+            "or create a new person with the same name?", name=name))
         intro.setWordWrap(True)
         lay.addWidget(intro)
         for p in existing:
-            b = QPushButton(f"  Unisci a «{p.label}»  ·  {p.photos} foto")
+            b = QPushButton("  " + tr("Merge with “{name}”", name=p.label) + f"  ·  {photo_count(p.photos)}")
             b.setIcon(face_icon(store, p.cover, 56))
             b.setIconSize(QSize(56, 56))
             b.setObjectName("choice")
             b.clicked.connect(lambda _=False, pid=p.id: self._pick(pid))
             lay.addWidget(b)
-        new_b = QPushButton(f"  Crea una nuova persona «{store.next_label(name, service.reserved_names())}»")
+        new_b = QPushButton(tr("  Create a new person “{name}”",
+                               name=store.next_label(name, service.reserved_names())))
         new_b.setObjectName("choice")
         new_b.clicked.connect(self._new)
         lay.addWidget(new_b)
-        cancel = QPushButton("Annulla")
+        cancel = QPushButton(tr("Cancel"))
         cancel.clicked.connect(self.reject)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -372,7 +382,7 @@ class ChoosePersonDialog(QDialog):
 
 
 def ask_and_assign(service: FaceService, face_ids: list[int], name: str, parent) -> bool:
-    """Assegna i volti a `name` chiedendo cosa fare se il nome esiste già."""
+    """Assigns the faces to `name`, asking what to do if the name already exists."""
     name = clean_name(name)
     if not name or not face_ids:
         return False
@@ -398,17 +408,18 @@ def name_completer(service: FaceService, parent) -> QCompleter:
 
 
 class NameFacesDialog(QDialog):
-    """Gruppo di volti sconosciuti: dare un nome o ignorare (si possono togliere quelli sbagliati)."""
+    """Group of unknown faces: name it or ignore it (the wrong ones can be left out)."""
 
     def __init__(self, service: FaceService, face_ids: list[int], provider, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Chi è?")
+        self.setWindowTitle(tr("Who is this?"))
         self.resize(820, 600)
         self.service, self.provider = service, provider
         self.face_ids = face_ids
         store = service.store
-        head = QLabel(f"<b>{len(face_ids)} volti</b> che sembrano della stessa persona. Togli la spunta a "
-                      "quelli che non c'entrano, poi scrivi il nome oppure ignorali. Doppio clic per vedere la foto.")
+        head = QLabel(tr("<b>{faces}</b> that look like the same person. Untick the ones that don't belong, then "
+                         "type the name or ignore them. Double click to see the photo.",
+                         faces=face_count(len(face_ids))))
         head.setWordWrap(True)
         self.list = face_list(110, checkable=True)
         for fid in face_ids:
@@ -421,16 +432,16 @@ class NameFacesDialog(QDialog):
             lambda it: open_photo_of_face(store, self.face_ids, it.data(Qt.ItemDataRole.UserRole),
                                           provider, service.tags, self))
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Nome della persona")
+        self.name.setPlaceholderText(tr("Name of the person"))
         self.name.setCompleter(name_completer(service, self))
         self.name.returnPressed.connect(self._assign)
-        assign = QPushButton("Assegna il nome")
+        assign = QPushButton(tr("Assign the name"))
         assign.setObjectName("primary")
         assign.clicked.connect(self._assign)
-        ignore = QPushButton("Ignora questi volti")
-        ignore.setToolTip("Non verranno più proposti (es. sconosciuti sullo sfondo)")
+        ignore = QPushButton(tr("Ignore these faces"))
+        ignore.setToolTip(tr("They won't be suggested again (e.g. strangers in the background)"))
         ignore.clicked.connect(self._ignore)
-        cancel = QPushButton("Chiudi")
+        cancel = QPushButton(tr("Close"))
         cancel.clicked.connect(self.reject)
         row = QHBoxLayout()
         row.addWidget(self.name, 1)
@@ -453,7 +464,7 @@ class NameFacesDialog(QDialog):
     def _assign(self):
         ids = self.checked()
         if not ids:
-            QMessageBox.information(self, "Persone", "Nessun volto selezionato.")
+            QMessageBox.information(self, tr("People"), tr("No face selected."))
             return
         if ask_and_assign(self.service, ids, self.name.text(), self):
             self.accept()
@@ -466,12 +477,12 @@ class NameFacesDialog(QDialog):
 
 
 class PersonDialog(QDialog):
-    """Una persona: i suoi volti, rinomina, unione, correzioni."""
+    """A person: their faces, renaming, merging, corrections."""
 
     def __init__(self, service: FaceService, pid: int, provider, parent=None):
         super().__init__(parent)
         self.service, self.pid, self.provider = service, pid, provider
-        self._merged_from: int | None = None  # la persona aperta prima di unirla a un'altra
+        self._merged_from: int | None = None  # the person that was open before merging with another
         self.resize(900, 640)
         self.header = QLabel()
         self.header.setObjectName("pageTitle")
@@ -482,7 +493,7 @@ class PersonDialog(QDialog):
             lambda it: open_photo_of_face(service.store, self._all_ids(), it.data(Qt.ItemDataRole.UserRole),
                                           provider, service.tags, self))
         top = QHBoxLayout()
-        for text, fn in (("Rinomina…", self._rename), ("Unisci a…", self._merge), ("Elimina persona…", self._delete)):
+        for text, fn in ((tr("Rename…"), self._rename), (tr("Merge with…"), self._merge), (tr("Delete person…"), self._delete)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             top.addWidget(b)
@@ -490,19 +501,19 @@ class PersonDialog(QDialog):
         self.undo_btn = undo_button(self._undo)
         top.addWidget(self.undo_btn)
         actions = QHBoxLayout()
-        sel_t = QLabel("Volti selezionati:")
+        sel_t = QLabel(tr("Selected faces:"))
         sel_t.setObjectName("hint")
         actions.addWidget(sel_t)
-        for text, fn, tip in (("Non è questa persona", self._unassign, "Il volto torna tra quelli da identificare"),
-                              ("Sposta a…", self._move, "Assegna il volto a un'altra persona"),
-                              ("Ignora", self._ignore, "Il volto non verrà più proposto"),
-                              ("Usa come copertina", self._cover, "")):
+        for text, fn, tip in ((tr("Not this person"), self._unassign, tr("The face goes back among those to identify")),
+                              (tr("Move to…"), self._move, tr("Assigns the face to another person")),
+                              (tr("Ignore"), self._ignore, tr("The face won't be suggested again")),
+                              (tr("Use as cover"), self._cover, "")):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
             actions.addWidget(b)
         actions.addStretch(1)
-        close = QPushButton("Chiudi")
+        close = QPushButton(tr("Close"))
         close.setObjectName("primary")
         close.clicked.connect(self.accept)
         actions.addWidget(close)
@@ -525,7 +536,7 @@ class PersonDialog(QDialog):
         sync_undo_button(self.undo_btn, self.service.undo_text())
         self.setWindowTitle(p.label)
         self.header.setText(p.label)
-        self.sub.setText(f"{p.photos} foto · {p.faces} volti · etichetta «{p.label}»")
+        self.sub.setText(f"{photo_count(p.photos)} · {face_count(p.faces)} · " + tr("tag “{name}”", name=p.label))
         self.list.clear()
         for f in self.service.store.faces_of(self.pid):
             it = QListWidgetItem(face_icon(self.service.store, f.id, 110), "")
@@ -535,27 +546,27 @@ class PersonDialog(QDialog):
     def _selected(self) -> list[int]:
         ids = [i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()]
         if not ids:
-            QMessageBox.information(self, "Persone", "Seleziona prima uno o più volti.")
+            QMessageBox.information(self, tr("People"), tr("First select one or more faces."))
         return ids
 
     def _pick_other(self, title: str) -> int | None:
         others = [p for p in self.service.store.persons() if p.id != self.pid]
         if not others:
-            QMessageBox.information(self, "Persone", "Non ci sono altre persone.")
+            QMessageBox.information(self, tr("People"), tr("There are no other people."))
             return None
-        labels = [f"{p.label}  ({p.photos} foto)" for p in others]
-        choice, ok = QInputDialog.getItem(self, title, "Persona:", labels, 0, False)
+        labels = [f"{p.label}  ({photo_count(p.photos)})" for p in others]
+        choice, ok = QInputDialog.getItem(self, title, tr("Person:"), labels, 0, False)
         return others[labels.index(choice)].id if ok else None
 
     def _undo(self):
         self.service.undo()
         if self._merged_from is not None and self.service.store.person(self._merged_from):
-            self.pid, self._merged_from = self._merged_from, None  # unione annullata: si torna alla persona di prima
+            self.pid, self._merged_from = self._merged_from, None  # merge undone: back to the previous person
         self.refresh()
 
     def _rename(self):
         p = self.service.store.person(self.pid)
-        name, ok = QInputDialog.getText(self, "Rinomina", "Nuovo nome:", text=p.name)
+        name, ok = QInputDialog.getText(self, tr("Rename"), tr("New name:"), text=p.name)
         name = clean_name(name)
         if not ok or not name or name == p.name:
             return
@@ -573,7 +584,7 @@ class PersonDialog(QDialog):
         self.refresh()
 
     def _merge(self):
-        dst = self._pick_other("Unisci a")
+        dst = self._pick_other(tr("Merge with"))
         if dst is not None:
             self.service.merge(self.pid, dst)
             self._merged_from, self.pid = self.pid, dst
@@ -581,9 +592,10 @@ class PersonDialog(QDialog):
 
     def _delete(self):
         p = self.service.store.person(self.pid)
-        if QMessageBox.question(self, "Eliminare la persona?",
-                                f"Eliminare «{p.label}»? I suoi {p.faces} volti tornano da identificare e "
-                                f"l'etichetta viene tolta dalle foto.\nLe foto non vengono toccate.") \
+        if QMessageBox.question(self, tr("Delete the person?"),
+                                tr("Delete “{name}”? The faces of this person ({n}) go back to be identified and "
+                                   "the tag is removed from the photos.\nThe photos are not touched.",
+                                   name=p.label, n=p.faces)) \
                 == QMessageBox.StandardButton.Yes:
             self.service.delete_person(self.pid)
             self.accept()
@@ -597,7 +609,7 @@ class PersonDialog(QDialog):
     def _move(self):
         ids = self._selected()
         if ids:
-            dst = self._pick_other("Sposta a")
+            dst = self._pick_other(tr("Move to"))
             if dst is not None:
                 self.service.move(ids, dst)
                 self.refresh()
@@ -624,31 +636,33 @@ class PeoplePage(QWidget):
         self.library = library
         self.task: Task | None = None
 
-        title = QLabel("Persone")
+        title = QLabel(tr("People"))
         title.setObjectName("pageTitle")
         self.stats = QLabel()
         self.stats.setObjectName("hint")
-        self.analyze_btn = QPushButton("Analizza la libreria")
+        self.analyze_btn = QPushButton(tr("Analyze the library"))
         self.analyze_btn.setObjectName("primary")
-        self.analyze_btn.setToolTip("Cerca i volti nelle foto della Libreria (solo quelle nuove o modificate)")
+        self.analyze_btn.setToolTip(tr("Looks for faces in the photos of the Library (only the new or modified "
+                                       "ones)"))
         self.analyze_btn.clicked.connect(self.analyze_library)
-        self.cancel_btn = QPushButton("Interrompi")
+        self.cancel_btn = QPushButton(tr("Interrupt"))
         self.cancel_btn.clicked.connect(lambda: self.task and self.task.cancel())
         self.cancel_btn.hide()
         self.progress = ProgressBar()
         self.progress.setFixedWidth(240)
         self.progress.hide()
         self.threshold = QComboBox()
-        for name, value in fc.THRESHOLDS.items():
-            self.threshold.addItem(f"Somiglianza: {name}", value)
+        for name, text in (("strict", tr("Similarity: strict")), ("normal", tr("Similarity: normal")),
+                           ("loose", tr("Similarity: loose"))):
+            self.threshold.addItem(text, fc.THRESHOLDS[name])
         cur = service.threshold
         self.threshold.setCurrentIndex(min(range(self.threshold.count()),
                                            key=lambda i: abs(self.threshold.itemData(i) - cur)))
-        self.threshold.setToolTip("Quanto devono somigliarsi due volti per essere considerati la stessa persona")
+        self.threshold.setToolTip(tr("How similar two faces must be to be considered the same person"))
         self.threshold.currentIndexChanged.connect(self._on_threshold)
-        clear = QPushButton("Cancella dati dei volti…")
+        clear = QPushButton(tr("Delete face data…"))
         clear.setObjectName("danger")
-        clear.setToolTip("Elimina volti, impronte e persone salvati da HPM (le foto non vengono toccate)")
+        clear.setToolTip(tr("Deletes faces, embeddings and people saved by HPM (the photos are not touched)"))
         clear.clicked.connect(self.clear_all)
         self.clear_btn = clear
 
@@ -664,7 +678,7 @@ class PeoplePage(QWidget):
         self.tabs = QButtonGroup(self)
         seg = QHBoxLayout()
         self.tab_btns = []
-        for i, text in enumerate(("Persone", "Da identificare")):
+        for i, text in enumerate((tr("People"), tr("To identify"))):
             b = QToolButton()
             b.setText(text)
             b.setCheckable(True)
@@ -692,11 +706,11 @@ class PeoplePage(QWidget):
         self.stack.addWidget(self._make_empty_state())
         self.tabs.idClicked.connect(lambda _i: self._sync_stack())
 
-        self.missing = QLabel("I modelli per il riconoscimento dei volti non sono disponibili in questa installazione.")
+        self.missing = QLabel(tr("The face recognition models are not available in this installation."))
         self.missing.setObjectName("warn")
         self.missing.setVisible(not service.available())
-        privacy = QLabel("Tutto avviene sul tuo computer: nessuna foto o dato viene inviato in rete. "
-                         "Doppio clic su una persona per vederne i volti, su un gruppo per dargli un nome.")
+        privacy = QLabel(tr("Everything happens on your computer: no photo or data is sent over the network. "
+                            "Double click a person to see their faces, a group to name it."))
         privacy.setObjectName("hint")
         privacy.setWordWrap(True)
 
@@ -711,25 +725,25 @@ class PeoplePage(QWidget):
         lay.addWidget(self.stack, 1)
         lay.addWidget(privacy)
         self.analyze_btn.setEnabled(service.available())
-        # più modifiche ravvicinate (es. una cancellazione multipla) producono un solo aggiornamento
+        # several changes close together (e.g. a multiple deletion) produce a single update
         self._refresh_timer = QTimer(self, singleShot=True, interval=REFRESH_DELAY_MS)
         self._refresh_timer.timeout.connect(self.refresh)
         service.changed.connect(self._refresh_timer.start)
         service.busy_changed.connect(self._on_busy)
         self._groups: list[list[int]] = []
-        self._groups_key = None  # (archivio, soglia, impronta dei volti da identificare) dei gruppi mostrati
-        self._fill_pos = 0       # quanti gruppi sono già nella lista «Da identificare»
+        self._groups_key = None  # (archive, threshold, signature of the faces to identify) of the groups shown
+        self._fill_pos = 0       # how many groups are already in the “To identify” list
         self._fill_timer = QTimer(self, singleShot=True, interval=0)
         self._fill_timer.timeout.connect(self._fill_unknown)
         self.refresh()
 
     def _make_gone_bar(self) -> QWidget:
-        """Avviso con i volti di foto che non esistono più."""
+        """Notice with the faces of photos that no longer exist."""
         self.gone_bar = QWidget()
         self.gone_bar.setObjectName("changesBar")
         self.gone_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.gone_label = QLabel()
-        self.gone_btn = QPushButton("Togli i loro volti…")
+        self.gone_btn = QPushButton(tr("Remove their faces…"))
         self.gone_btn.setProperty("compact", True)
         self.gone_btn.clicked.connect(self.forget_missing)
         l = QHBoxLayout(self.gone_bar)
@@ -743,26 +757,27 @@ class PeoplePage(QWidget):
     def _sync_gone(self):
         faces, _ = self.service.store.count_faces(self.service.missing)
         n = len(self.service.missing)
-        self.gone_label.setText(("1 foto analizzata non è più nella libreria" if n == 1 else
-                                 f"{n} foto analizzate non sono più nella libreria")
-                                + f" · {faces} volt{'o' if faces == 1 else 'i'}")
+        self.gone_label.setText(trn(n, "1 analyzed photo is no longer in the library",
+                                    "{n} analyzed photos are no longer in the library")
+                                + f" · {face_count(faces)}")
         self.gone_bar.setVisible(faces > 0)
 
     def forget_missing(self):
         faces, named = self.service.store.count_faces(self.service.missing)
         n = len(self.service.missing)
         if QMessageBox.question(
-                self, "Togliere i volti?",
-                f"Togliere da Persone {'il volto' if faces == 1 else f'i {faces} volti'} di "
-                f"{'una foto che non esiste' if n == 1 else f'{n} foto che non esistono'} più?"
-                + (f"\nVolti con un nome: {named}." if named else "")
-                + "\n\nSe pensi di rimettere le foto al loro posto, lasciali: li ritroverai con i nomi "
-                "già dati. Le persone restano nell'elenco. L'operazione non si può annullare.",
+                self, tr("Remove the faces?"),
+                trn(n, "Remove {faces} from People, found in a photo that no longer exists?",
+                    "Remove {faces} from People, found in {n} photos that no longer exist?",
+                    faces=face_count(faces))
+                + ("\n" + tr("Faces with a name: {n}.", n=named) if named else "") + "\n\n"
+                + tr("If you plan to put the photos back in place, leave them: you'll find them with the names already "
+                     "given. The people stay in the list. This can't be undone."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.service.forget_missing()
             self.refresh()
-            self.status.emit("Volti delle foto mancanti tolti")
+            self.status.emit(tr("Faces of the missing photos removed"))
 
     def _make_empty_state(self) -> QWidget:
         w = QWidget()
@@ -774,7 +789,7 @@ class PeoplePage(QWidget):
         self.empty_body.setWordWrap(True)
         self.empty_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_body.setFixedWidth(520)
-        self.empty_btn = QPushButton("Analizza la libreria")
+        self.empty_btn = QPushButton(tr("Analyze the library"))
         self.empty_btn.setObjectName("primary")
         self.empty_btn.clicked.connect(self.analyze_library)
         l = QVBoxLayout(w)
@@ -795,23 +810,24 @@ class PeoplePage(QWidget):
             return
         scanned = self.service.store.stats()[0]
         if not self.service.available():
-            title, body = "Riconoscimento dei volti non disponibile", "Mancano i modelli in questa installazione."
+            title, body = tr("Face recognition not available"), tr("The models are missing from this "
+                                                                         "installation.")
         elif scanned == 0:
-            title = "Nessuna foto analizzata"
-            body = ("Analizza la libreria per trovare i volti nelle foto. Compaiono in «Da identificare»: "
-                    "il nome che dai a ogni persona diventa un'etichetta delle sue foto.")
+            title = tr("No photo analyzed")
+            body = (tr("Analyze the library to find the faces in the photos. They appear in “To identify”: the "
+                       "name you give to each person becomes a tag of their photos."))
         elif tab == 0:
-            title = "Nessuna persona ancora"
-            body = "Apri «Da identificare» e dai un nome ai gruppi di volti trovati."
+            title = tr("No people yet")
+            body = tr("Open “To identify” and name the groups of faces found.")
         else:
-            title = "Nessun volto da identificare"
-            body = "Tutti i volti trovati hanno un nome o sono stati ignorati."
+            title = tr("No faces to identify")
+            body = tr("All the faces found have a name or were ignored.")
         self.empty_title.setText(title)
         self.empty_body.setText(body)
         self.empty_body.setFixedHeight(self.empty_body.heightForWidth(self.empty_body.width()))
         self.empty_btn.setVisible(scanned == 0 and self.service.available())
         self.empty_btn.setEnabled(not self.service.is_busy())
-        self.analyze_btn.setVisible(self.empty_btn.isHidden())  # un solo pulsante «Analizza» per volta
+        self.analyze_btn.setVisible(self.empty_btn.isHidden())  # only one “Analyze” button at a time
         self.stack.setCurrentIndex(2)
 
     def _on_threshold(self):
@@ -824,14 +840,15 @@ class PeoplePage(QWidget):
         store = self.service.store
         scanned, total, unknown = store.stats()
         persons = store.persons()
-        self.stats.setText(f"{scanned} foto analizzate · {total} volti · {len(persons)} persone · "
-                           f"{unknown} volti da identificare")
+        self.stats.setText(tr("Analyzed photos: {photos} · faces: {faces} · people: {people} · faces to "
+                              "identify: {unknown}",
+                              photos=scanned, faces=total, people=len(persons), unknown=unknown))
         self.people.clear()
         for p in persons:
-            it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{p.photos} foto")
+            it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{photo_count(p.photos)}")
             it.setData(Qt.ItemDataRole.UserRole, p.id)
             self.people.addItem(it)
-        # i gruppi si ricalcolano solo se i volti da identificare (o la soglia) sono cambiati
+        # groups are computed again only if the faces to identify (or the threshold) have changed
         key = (id(store), self.service.threshold, store.unknown_signature())
         if key != self._groups_key:
             self._groups_key = key
@@ -840,8 +857,8 @@ class PeoplePage(QWidget):
             self._fill_pos = 0
             self._fill_unknown()
         self.clear_btn.setEnabled(bool(scanned or total or persons) or self.service.is_busy())
-        self.tab_btns[0].setText(f"Persone ({len(persons)})")
-        self.tab_btns[1].setText(f"Da identificare ({len(self._groups)})")
+        self.tab_btns[0].setText(tr("People ({n})", n=len(persons)))
+        self.tab_btns[1].setText(tr("To identify ({n})", n=len(self._groups)))
         self._sync_undo()
         self._sync_gone()
         self._sync_stack()
@@ -854,15 +871,15 @@ class PeoplePage(QWidget):
     def undo(self):
         text = self.service.undo()
         self.refresh()
-        self.status.emit(f"Annullato: {text}" if text else "Non c'è più nessuna azione da annullare")
+        self.status.emit(tr("Undone: {action}", action=text) if text else tr("There is no longer any action to undo"))
 
     def _fill_unknown(self):
-        """Aggiunge i gruppi alla lista a blocchi: tutti raggiungibili, senza bloccare l'interfaccia."""
+        """Adds the groups to the list in blocks: all reachable, without blocking the interface."""
         store = self.service.store
         end = min(len(self._groups), self._fill_pos + FILL_BATCH)
         for i in range(self._fill_pos, end):
             g = self._groups[i]
-            it = QListWidgetItem(face_icon(store, g[0], 130), f"{len(g)} volt{'o' if len(g) == 1 else 'i'}")
+            it = QListWidgetItem(face_icon(store, g[0], 130), face_count(len(g)))
             it.setData(Qt.ItemDataRole.UserRole, i)
             self.unknown.addItem(it)
         self._fill_pos = end
@@ -877,20 +894,20 @@ class PeoplePage(QWidget):
         run_modal(NameFacesDialog(self.service, g, self.library.provider, self.window()))
 
     def _on_busy(self, busy: bool):
-        """Un'analisi alla volta: anche quella avviata da Organizza blocca «Analizza»."""
+        """One analysis at a time: the one started by Organize blocks “Analyze” too."""
         self.analyze_btn.setEnabled(not busy and self.service.available())
         self.empty_btn.setEnabled(not busy)
         self.clear_btn.setEnabled(busy or any(self.service.store.stats()) or bool(self.service.store.persons()))
         if busy and self.task is None:
-            self.status.emit("Riconoscimento dei volti in corso in Organizza…")
+            self.status.emit(tr("Face recognition running in Organize…"))
 
     def run_analysis(self, paths, on_done=None):
         if self.task:
             return
-        task = self.service.analyze_task(paths, auto=False)  # qui i nomi li dà sempre l'utente
+        task = self.service.analyze_task(paths, auto=False)  # here it's always the user who gives the names
         if task is None:
-            QMessageBox.information(self, "Persone", "È già in corso un'analisi dei volti (in Organizza). "
-                                    "Aspetta che finisca, poi riprova.")
+            QMessageBox.information(self, tr("People"), tr("A face analysis is already running (in Organize). Wait "
+                                                        "for it to finish, then try again."))
             return
         self.analyze_btn.setEnabled(False)
         self.cancel_btn.show()
@@ -900,7 +917,7 @@ class PeoplePage(QWidget):
         def progress(_phase, d, t):
             self.progress.setRange(0, max(1, t))
             self.progress.setValue(d)
-            self.status.emit(f"Riconoscimento dei volti… {d}/{t}")
+            self.status.emit(tr("Recognizing faces… {done}/{total}", done=d, total=t))
 
         def finish(matched):
             self.task = None
@@ -908,40 +925,41 @@ class PeoplePage(QWidget):
             self.progress.hide()
             self.service.apply_matches(matched or [])
             n = self.service.store.stats()[2]
-            self.status.emit(f"Analisi dei volti completata: {n} volt{'o' if n == 1 else 'i'} da identificare")
+            self.status.emit(trn(n, "Face analysis finished: 1 face to identify",
+                                 "Face analysis finished: {n} faces to identify"))
             if on_done:
                 on_done()
 
         task.progress.connect(progress)
         task.finished.connect(finish)
-        task.failed.connect(lambda msg: (finish([]), QMessageBox.critical(self, "Persone", msg)))
-        task.always_finish = True  # interrotta: si tengono i risultati parziali
+        task.failed.connect(lambda msg: (finish([]), QMessageBox.critical(self, tr("People"), msg)))
+        task.always_finish = True  # interrupted: partial results are kept
         self.task = task.start()
         self._sync_stack()
 
     def analyze_new(self, paths):
-        """Solo le foto indicate (dall'avviso della Libreria): i volti compaiono in «Da identificare»."""
+        """Only the given photos (from the Library notice): the faces appear in “To identify”."""
         self.tab_btns[1].setChecked(True)
         self._sync_stack()
         self.run_analysis(paths)
 
     def analyze_library(self):
         if not self.library.public:
-            QMessageBox.information(self, "Persone", "Apri prima una cartella nella Libreria.")
+            QMessageBox.information(self, tr("People"), tr("First open a folder in the Library."))
             return
-        # le foto private non vengono analizzate
+        # private photos are not analyzed
         self.run_analysis([e.path for e in self.library.public])
 
     def clear_all(self):
-        running = "\n\nL'analisi dei volti in corso verrà interrotta." if self.service.is_busy() else ""
+        running = tr("\n\nThe face analysis in progress will be interrupted.") if self.service.is_busy() else ""
         if QMessageBox.question(
-                self, "Cancellare i dati dei volti?",
-                "Verranno cancellati tutti i volti trovati, le loro impronte, le persone e le etichette "
-                "delle persone sulle foto.\nLe foto non vengono toccate. L'operazione non si può annullare."
+                self, tr("Delete the face data?"),
+                tr("All the faces found, their embeddings, the people and the people's tags on the photos will "
+                   "be deleted.\nThe photos are not touched. This can't be undone.")
                 + running) == QMessageBox.StandardButton.Yes:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 self.service.clear_all()
             finally:
                 QApplication.restoreOverrideCursor()
-            self.status.emit("Dati dei volti cancellati")
+            self.status.emit(tr("Face data deleted"))

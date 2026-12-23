@@ -1,4 +1,4 @@
-"""Stati vuoti (#26), file nuovi e mancanti all'apertura (#33), percentuale accanto alla barra (#34)."""
+"""Empty states (#26), new and missing files on opening (#33), percentage next to the bar (#34)."""
 
 import os
 import shutil
@@ -21,7 +21,7 @@ def _wait(pred, timeout=10.0):
 
 @pytest.fixture
 def open_page(qapp, tmp_path):
-    """Apre la pagina Libreria come a un nuovo avvio (stesse impostazioni e stessi dati)."""
+    """Opens the Library page as at a new start (same settings and same data)."""
     from PySide6.QtCore import QSettings
 
     from hpm.ui.library_page import LibraryPage
@@ -47,7 +47,7 @@ def open_page(qapp, tmp_path):
 def lib(tmp_path, make_photo):
     root = tmp_path / "lib"
     for name in ("a.jpg", "b.jpg"):
-        make_photo(name, folder=root / "2024" / "Marzo")
+        make_photo(name, folder=root / "2024" / "March")
     make_photo("c.jpg", folder=root)
     return root
 
@@ -78,7 +78,7 @@ def test_changes_skip_unreadable_folders(tmp_path):
 def test_new_and_missing_are_reported_once(open_page, lib, make_photo):
     page = open_page()
     load(page, lib)
-    assert page.changes_bar.isHidden()  # prima apertura: niente da confrontare
+    assert page.changes_bar.isHidden()  # first opening: nothing to compare with
 
     os.remove(lib / "c.jpg")
     make_photo("d.jpg", folder=lib)
@@ -88,8 +88,8 @@ def test_new_and_missing_are_reported_once(open_page, lib, make_photo):
     page.status.connect(messages.append)
     load(page, lib)
     assert (names(page.changes[0]), names(page.changes[1])) == (["d.jpg"], ["c.jpg"])
-    assert not page.changes_bar.isHidden() and "1 nuovo, 1 mancante" in page.changes_label.text()
-    assert "1 nuovo, 1 mancante" in messages[-1]
+    assert not page.changes_bar.isHidden() and "1 new, 1 missing" in page.changes_label.text()
+    assert "1 new, 1 missing" in messages[-1]
 
     load(page, lib)
     assert page.changes_bar.isHidden()
@@ -117,11 +117,11 @@ def test_changes_made_by_the_app_are_not_reported(open_page, lib, make_photo):
 def test_reopens_last_folder_or_nearest_parent(open_page, lib):
     page = open_page()
     load(page, lib)
-    page.open_folder(str(lib / "2024" / "Marzo"))
+    page.open_folder(str(lib / "2024" / "March"))
     page = open_page()
     load(page, lib)
-    assert page.folder == str(lib / "2024" / "Marzo")
-    shutil.rmtree(lib / "2024" / "Marzo")
+    assert page.folder == str(lib / "2024" / "March")
+    shutil.rmtree(lib / "2024" / "March")
     page = open_page()
     load(page, lib)
     assert page.folder == str(lib / "2024")
@@ -143,7 +143,7 @@ def test_unreachable_root_is_not_all_missing(open_page, lib, tmp_path):
     os.rename(lib, tmp_path / "scollegato")
     page = open_page()
     page.load(str(lib))
-    assert page.task is None and "non è raggiungibile" in page.empty.text()
+    assert page.task is None and "can't be reached" in page.empty.text()
     assert page.refresh_btn.isEnabled() and not page.modes.isEnabled()
     os.rename(tmp_path / "scollegato", lib)
     page.refresh()
@@ -185,7 +185,7 @@ def test_people_empty_state(qapp, tmp_path):
         service.store.add_detections(str(tmp_path / "a.jpg"), 1.0, 1, [Detection((0, 0, 1, 1), 0.9, emb, None)])
         page.refresh()
         assert page.clear_btn.isEnabled()
-        for tab in (0, 1):  # Persone è vuota, Da identificare no: «Analizza» resta sempre uno solo
+        for tab in (0, 1):  # People is empty, To identify isn't: there is always only one “Analyze”
             page.tab_btns[tab].setChecked(True)
             page._sync_stack()
             assert [page.analyze_btn.isHidden(), page.empty_btn.isHidden()] == [False, True]

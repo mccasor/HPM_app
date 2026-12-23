@@ -1,6 +1,6 @@
-"""Riconoscimento dei volti, tutto in locale: OpenCV con YuNet (rilevamento) e SFace
-(impronta a 128 valori). Nessun dato lascia il computer: i modelli sono file inclusi
-nell'app e i risultati restano in un database SQLite nei dati dell'app."""
+"""Face recognition, entirely local: OpenCV with YuNet (detection) and SFace (128-value
+embedding). No data leaves the computer: the models are files bundled with the app and the results
+stay in an SQLite database in the app data."""
 from __future__ import annotations
 
 import os
@@ -19,14 +19,14 @@ EMB_DIM = 128
 DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
 
-# somiglianza MEDIA (coseno) tra le impronte SFace di una persona, tarata su una libreria reale di
-# 5300 volti; la soglia consigliata da OpenCV (0,363) vale per confrontare due volti soli
-THRESHOLDS = {"Rigorosa": 0.50, "Normale": 0.45, "Permissiva": 0.38}
-DEFAULT_THRESHOLD = THRESHOLDS["Normale"]
-SAME_FACE = 0.6  # stessa foto rianalizzata (es. ruotata): sopra questa somiglianza è lo stesso volto
+# MEAN similarity (cosine) between the SFace embeddings of a person, tuned on a real library of
+# 5300 faces; the threshold recommended by OpenCV (0.363) is for comparing just two faces
+THRESHOLDS = {"strict": 0.50, "normal": 0.45, "loose": 0.38}
+DEFAULT_THRESHOLD = THRESHOLDS["normal"]
+SAME_FACE = 0.6  # same photo analyzed again (e.g. rotated): above this similarity it's the same face
 
-MAX_SIDE = 1280        # le foto vengono ridotte prima dell'analisi
-MIN_FACE_PX = 36       # volti più piccoli (sullo sfondo) vengono ignorati
+MAX_SIDE = 1280        # photos are scaled down before the analysis
+MIN_FACE_PX = 36       # smaller faces (in the background) are ignored
 CROP_SIZE = 160
 
 
@@ -46,14 +46,14 @@ def models_available(directory: str | None = None) -> bool:
 
 @dataclass
 class Detection:
-    box: tuple[float, float, float, float]  # x, y, larghezza, altezza in frazioni dell'immagine
+    box: tuple[float, float, float, float]  # x, y, width, height as fractions of the image
     score: float
-    emb: np.ndarray                         # 128 float32 normalizzati
-    crop: object                            # PIL.Image del volto (o None)
+    emb: np.ndarray                         # 128 normalized float32
+    crop: object                            # PIL.Image of the face (or None)
 
 
 class FaceEngine:
-    """Rileva i volti in una foto e ne calcola l'impronta. Un'istanza per thread."""
+    """Detects the faces in a photo and computes their embeddings. One instance per thread."""
 
     def __init__(self, directory: str | None = None, score_threshold: float = 0.8):
         import cv2
@@ -65,7 +65,7 @@ class FaceEngine:
 
     def analyze(self, path: str) -> list[Detection]:
         from PIL import Image
-        from .media import load_oriented  # registra anche il supporto HEIC
+        from .media import load_oriented  # also registers HEIC support
         try:
             img = load_oriented(path, "RGB", (MAX_SIDE * 2, MAX_SIDE * 2)).convert("RGB")
             img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
@@ -83,7 +83,7 @@ class FaceEngine:
                 continue
             emb = self.recognizer.feature(self.recognizer.alignCrop(bgr, row)).flatten().astype(np.float32)
             emb /= max(1e-6, float(np.linalg.norm(emb)))
-            m = max(fw, fh) * 0.35  # un po' di margine attorno al volto
+            m = max(fw, fh) * 0.35  # a little margin around the face
             box = (max(0, x - m), max(0, y - m), min(w, x + fw + m), min(h, y + fh + m))
             crop = img.crop(tuple(int(v) for v in box))
             crop.thumbnail((CROP_SIZE, CROP_SIZE), Image.LANCZOS)
@@ -107,27 +107,26 @@ class Person:
     label: str
     faces: int
     photos: int
-    cover: int | None  # id del volto di copertina
+    cover: int | None  # id of the cover face
 
 
 def similarity_groups(embs: np.ndarray, threshold: float, ids=None, photos=None) -> list[list[int]]:
-    """Gruppi di indici di `embs` con legame medio: due gruppi si uniscono solo se la somiglianza
-    MEDIA tra tutti i loro volti è >= `threshold`. (Collegare i volti a catena, A~B~C, con migliaia
-    di volti fonde quasi tutte le persone in un solo gruppo.) Se `photos` indica la foto di ogni
-    volto, due volti della stessa foto non finiscono mai insieme: sono persone diverse.
+    """Groups of indices of `embs` with average linkage: two groups are joined only if the MEAN
+    similarity between all their faces is >= `threshold`. (Linking faces in a chain, A~B~C, with
+    thousands of faces merges almost everyone into a single group.) If `photos` gives the photo of
+    each face, two faces of the same photo never end up together: they are different people.
 
-    Ogni gruppo è in ordine crescente; i gruppi vanno dal più grande, a parità per primo elemento
-    (per id, se `ids` è dato). Algoritmo «catena dei vicini più prossimi»: le impronte sono
-    normalizzate, quindi la somiglianza media tra due gruppi è il prodotto delle loro medie e non
-    serve la matrice di tutte le coppie."""
+    Each group is in ascending order; groups go from the largest, ties by first item (by id, if `ids`
+    is given). Nearest-neighbor chain algorithm: embeddings are normalized, so the mean similarity
+    between two groups is the product of their means and the matrix of all pairs isn't needed."""
     n = len(embs)
     if n == 0:
         return []
     never = -9.0
     sums = np.array(embs, np.float32)
     mean = sums.copy()
-    active = np.ones(n, bool)              # gruppi non ancora assorbiti da un altro
-    final = np.zeros(n, bool)              # gruppi senza più vicini sopra soglia
+    active = np.ones(n, bool)              # groups not yet absorbed by another
+    final = np.zeros(n, bool)              # groups with no neighbors left above the threshold
     group_of = np.arange(n)
     members = [[i] for i in range(n)]
     in_photo: dict = {}
@@ -151,14 +150,14 @@ def similarity_groups(embs: np.ndarray, threshold: float, ids=None, photos=None)
         if in_photo:
             sims[group_of[[j for i in members[a] for j in in_photo[photos[i]]]]] = never
         b = int(sims.argmax())
-        if prev is not None and sims[prev] >= sims[b] - 1e-6:  # a parità si torna indietro: niente cicli
+        if prev is not None and sims[prev] >= sims[b] - 1e-6:  # on a tie go back: no cycles
             b = prev
         if sims[b] < threshold:
             final[a] = True
             chain = []
         elif b != prev:
             chain.append(b)
-        else:  # vicini reciproci: si uniscono
+        else:  # mutual neighbors: join them
             del chain[-2:]
             keep, gone = min(a, b), max(a, b)
             group_of[members[gone]] = keep
@@ -178,7 +177,7 @@ class FaceStore:
         os.makedirs(crops_dir, exist_ok=True)
         self.crops_dir = crops_dir
         self._lock = threading.RLock()
-        self.files_version = 0  # cambia quando volti già salvati spariscono o cambiano foto
+        self.files_version = 0  # changes when saved faces disappear or move to another photo
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -197,7 +196,7 @@ class FaceStore:
         self._migrate_keys(db_path)
 
     def _migrate_keys(self, db_path: str):
-        """Chiavi salvate dalle versioni precedenti (senza NFC/maiuscole): vengono riscritte."""
+        """Keys saved by previous versions (without NFC/case folding): they are rewritten."""
         if not needs_key_migration(self._db):
             return
         keys = {k for (k,) in self._db.execute("SELECT key FROM faces UNION SELECT key FROM scanned")}
@@ -216,15 +215,15 @@ class FaceStore:
     def crop_path(self, face_id: int) -> str:
         return os.path.join(self.crops_dir, f"{face_id}.jpg")
 
-    # --- analisi --------------------------------------------------------------
+    # --- analysis --------------------------------------------------------------
     def is_scanned(self, path: str, mtime: float, size: int) -> bool:
         with self._lock:
             row = self._db.execute("SELECT mtime, size FROM scanned WHERE key = ?", (self.key(path),)).fetchone()
         return row is not None and row[0] == mtime and row[1] == size
 
     def add_detections(self, path: str, mtime: float, size: int, detections: list[Detection]) -> list[int]:
-        """Salva i volti trovati (sostituendo un'analisi precedente della stessa foto: i volti che
-        c'erano già tengono la loro persona, o restano ignorati)."""
+        """Saves the faces found (replacing a previous analysis of the same photo: faces that were
+        already there keep their person, or stay ignored)."""
         k = self.key(path)
         with self._lock:
             _, _, old_embs = self._embeddings("key = ? ORDER BY id", (k,))
@@ -277,10 +276,10 @@ class FaceStore:
                 np.stack([np.frombuffer(r[2], np.float32) for r in rows]))
 
     def auto_assign(self, face_ids: list[int], threshold: float) -> list[tuple[int, int]]:
-        """Associa i volti indicati alla persona nota più somigliante (se sopra soglia). Conta la
-        somiglianza media con la metà più simile dei suoi volti: un solo volto sbagliato o sfocato
-        non basta ad attirarne altri, ma chi ha aspetti diversi (età, occhiali) si riconosce ancora.
-        In una foto ogni persona compare una volta sola: si parte dalle somiglianze più alte."""
+        """Links the given faces to the most similar known person (if above the threshold). What counts
+        is the mean similarity with the most similar half of their faces: a single wrong or blurry face
+        isn't enough to attract others, but someone who looks different at times (age, glasses) is
+        still recognized. Each person appears only once in a photo: the highest similarities go first."""
         if not face_ids:
             return []
         _, known_person, known = self._embeddings("person IS NOT NULL")
@@ -315,9 +314,9 @@ class FaceStore:
         return out
 
     def unknown_signature(self) -> tuple[int, int, int, int]:
-        """Impronta economica dell'insieme dei volti da identificare (numero, id massimo, due somme
-        degli id): cambia quando un volto entra o esce da «Da identificare», così la pagina Persone
-        ricalcola i gruppi solo quando serve."""
+        """Cheap signature of the set of faces to identify (count, highest id, two sums of the ids): it
+        changes when a face enters or leaves “To identify”, so the People page recomputes the groups
+        only when needed."""
         with self._lock:
             row = self._db.execute(
                 "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(id), 0), "
@@ -326,14 +325,14 @@ class FaceStore:
         return tuple(row)
 
     def unknown_groups(self, threshold: float) -> list[list[int]]:
-        """Volti senza nome (e non ignorati) raggruppati per somiglianza, dal gruppo più grande."""
+        """Faces with no name (and not ignored) grouped by similarity, from the largest group."""
         with self._lock:
             ids, _, embs = self._embeddings("person IS NULL AND ignored = 0")
             key_of = dict(self._db.execute("SELECT id, key FROM faces WHERE person IS NULL AND ignored = 0"))
         photos = [key_of[i] for i in ids]
         return [[ids[i] for i in g] for g in similarity_groups(embs, threshold, ids, photos)]
 
-    # --- persone --------------------------------------------------------------
+    # --- people ----------------------------------------------------------------
     def _person(self, row) -> Person:
         pid, name, label, cover = row
         faces_n, photos_n, first = self._db.execute(
@@ -363,8 +362,8 @@ class FaceStore:
         return [p for p in self.persons() if p.name.casefold() == name]
 
     def next_label(self, name: str, reserved: Iterable[str] = ()) -> str:
-        """`name` se libero, altrimenti name_1, name_2, ... (il primo numero libero). `reserved` sono
-        nomi già usati da etichette normali: una persona non prende mai il nome di un'etichetta."""
+        """`name` if free, otherwise name_1, name_2, ... (the first free number). `reserved` are names
+        already used by ordinary tags: a person never takes the name of a tag."""
         name = clean_name(name)
         with self._lock:
             taken = {r[0].casefold() for r in self._db.execute("SELECT label FROM persons")}
@@ -390,11 +389,11 @@ class FaceStore:
             self._db.commit()
 
     def rename_person(self, pid: int, new_name: str, reserved: Iterable[str] = ()) -> tuple[str, str]:
-        """Rinomina; restituisce (etichetta vecchia, etichetta nuova)."""
+        """Renames; returns (old label, new label)."""
         new_name = clean_name(new_name)
         with self._lock:
             old = self.person(pid)
-            if old is None:  # già eliminata (es. da un'altra finestra): niente da fare
+            if old is None:  # already deleted (e.g. from another window): nothing to do
                 return "", ""
             label = old.label if old.label.casefold() == new_name.casefold() else \
                 self.next_label(new_name, reserved)
@@ -409,7 +408,7 @@ class FaceStore:
             self._db.commit()
 
     def delete_person(self, pid: int) -> str:
-        """Elimina la persona: i suoi volti tornano da identificare. Restituisce l'etichetta."""
+        """Deletes the person: their faces go back to be identified. Returns the label."""
         with self._lock:
             p = self.person(pid)
             if p is None:
@@ -419,7 +418,7 @@ class FaceStore:
             self._db.commit()
             return label
 
-    # --- volti ----------------------------------------------------------------
+    # --- faces -----------------------------------------------------------------
     def face(self, fid: int) -> Face | None:
         with self._lock:
             r = self._db.execute("SELECT id, key, x, y, w, h, person, ignored FROM faces WHERE id = ?",
@@ -435,7 +434,7 @@ class FaceStore:
         return {f.key for f in map(self.face, face_ids) if f}
 
     def assign(self, face_ids: list[int], pid: int) -> set[str]:
-        """Associa i volti alla persona; restituisce le foto (chiavi) da etichettare."""
+        """Links the faces to the person; returns the photos (keys) to tag."""
         with self._lock:
             self._db.executemany("UPDATE faces SET person = ?, ignored = 0 WHERE id = ?",
                                  [(pid, f) for f in face_ids])
@@ -443,7 +442,7 @@ class FaceStore:
         return self.keys_of(face_ids)
 
     def _labels_lost(self, faces_before: list[Face]) -> set[tuple[str, str]]:
-        """(foto, etichetta) che non hanno più nessun volto di quella persona."""
+        """(photo, label) pairs that no longer have any face of that person."""
         out = set()
         for f in faces_before:
             if f.person is None:
@@ -457,7 +456,7 @@ class FaceStore:
         return out
 
     def unassign(self, face_ids: list[int]) -> set[tuple[str, str]]:
-        """Toglie i volti dalla loro persona (tornano da identificare)."""
+        """Takes the faces away from their person (back to be identified)."""
         before = [f for f in map(self.face, face_ids) if f]
         with self._lock:
             self._db.executemany("UPDATE faces SET person = NULL WHERE id = ?", [(f,) for f in face_ids])
@@ -465,7 +464,7 @@ class FaceStore:
         return self._labels_lost(before)
 
     def ignore(self, face_ids: list[int]) -> set[tuple[str, str]]:
-        """Il volto non verrà più proposto né associato."""
+        """The face will no longer be suggested or linked."""
         before = [f for f in map(self.face, face_ids) if f]
         with self._lock:
             self._db.executemany("UPDATE faces SET person = NULL, ignored = 1 WHERE id = ?",
@@ -473,21 +472,21 @@ class FaceStore:
             self._db.commit()
         return self._labels_lost(before)
 
-    # --- annullamento ---------------------------------------------------------
+    # --- undo ------------------------------------------------------------------
     def lock(self):
-        """Da usare con `with`: finché è preso, un'analisi in corso non cambia i volti."""
+        """To be used with `with`: while it is held, a running analysis doesn't change the faces."""
         return self._lock
 
     def snapshot(self) -> tuple[dict[int, tuple], dict[int, tuple]]:
-        """({persona: (nome, etichetta, copertina)}, {volto: (persona, ignorato)})."""
+        """({person: (name, label, cover)}, {face: (person, ignored)})."""
         with self._lock:
             persons = {r[0]: r[1:] for r in self._db.execute("SELECT id, name, label, cover FROM persons")}
             faces = {r[0]: r[1:] for r in self._db.execute("SELECT id, person, ignored FROM faces")}
         return persons, faces
 
     def restore(self, persons: dict[int, tuple | None], faces: dict[int, tuple[tuple, tuple]]):
-        """Annulla una modifica. `persons`: com'era ogni persona cambiata (None = non c'era);
-        `faces`: {volto: (com'era, come l'ha lasciato l'azione)}, e chi è cambiato ancora dopo resta così."""
+        """Undoes a change. `persons`: how each changed person was (None = didn't exist); `faces`:
+        {face: (how it was, how the action left it)}, and those changed again afterwards stay as they are."""
         with self._lock:
             for pid, row in persons.items():
                 if row is not None:
@@ -507,7 +506,7 @@ class FaceStore:
                                     "WHERE f.key = ?", (self.key(path),)).fetchall()
         return [r[0] for r in rows]
 
-    # --- file spostati e cancellazione ---------------------------------------
+    # --- moved files and deletion ----------------------------------------------
     def move_keys(self, pairs):
         with self._lock:
             for src, dst in pairs:
@@ -515,7 +514,7 @@ class FaceStore:
                 if a == b:
                     continue
                 self.files_version += 1
-                # al nuovo percorso c'era un altro file (sostituito): i suoi volti non valgono più
+                # another file was at the new path (replaced): its faces are no longer valid
                 if self._db.execute("SELECT 1 FROM faces WHERE key = ? LIMIT 1", (a,)).fetchone():
                     for (fid,) in self._db.execute("SELECT id FROM faces WHERE key = ?", (b,)).fetchall():
                         self._remove_crop(fid)
@@ -525,7 +524,7 @@ class FaceStore:
             self._db.commit()
 
     def copy_keys(self, pairs):
-        """File copiati: la copia ha gli stessi volti (e le stesse persone) dell'originale."""
+        """Copied files: the copy has the same faces (and the same people) as the original."""
         import shutil
         with self._lock:
             for src, dst in pairs:
@@ -555,7 +554,7 @@ class FaceStore:
             self._db.commit()
 
     def not_scanned(self, paths) -> list[str]:
-        """Le foto (non i video) ancora da analizzare, o modificate dopo l'analisi."""
+        """The photos (not videos) still to analyze, or modified after the analysis."""
         from .media import is_image
         out = []
         for p in paths:
@@ -568,9 +567,9 @@ class FaceStore:
         return out
 
     def relink(self, existing_paths: Iterable[str]) -> int:
-        """Foto analizzate che non sono più al loro posto: se tra `existing_paths` c'è lo stesso file
-        (spostato o rinominato fuori dall'app, che non ne cambia data e dimensione) i volti lo seguono.
-        Nei casi dubbi non si tocca niente. Restituisce quante foto ha ricollegato."""
+        """Analyzed photos that are no longer in place: if `existing_paths` has the same file (moved or
+        renamed outside the app, which doesn't change its date and size) the faces follow it. When in
+        doubt nothing is touched. Returns how many photos were linked again."""
         from .tags import fingerprint
         with self._lock:
             rows = self._db.execute("SELECT key, mtime, size FROM scanned").fetchall()
@@ -593,7 +592,7 @@ class FaceStore:
         pairs = []
         for sig, new in found.items():
             old = missing[sig]
-            # più candidati vanno bene solo se sono copie identiche
+            # several candidates are fine only if they are identical copies
             if len(new) > 1 and (len({fingerprint(p) for p in new}) > 1 or fingerprint(new[0]) is None):
                 continue
             if len(old) == 1 or len(old) == len(new):
@@ -602,8 +601,8 @@ class FaceStore:
         return len(pairs)
 
     def missing_photos(self, root: str, unreadable: Iterable[str] = ()) -> list[str]:
-        """Foto analizzate sotto `root` che non esistono più. Solo quelle: una cartella che non si
-        è potuta leggere (`unreadable`), o un'altra libreria, non dicono niente."""
+        """Analyzed photos under `root` that no longer exist. Only those: a folder that couldn't be read
+        (`unreadable`), or another library, says nothing."""
         unreadable = list(unreadable)
         with self._lock:
             keys = [k for (k,) in self._db.execute("SELECT key FROM scanned ORDER BY key")]
@@ -611,7 +610,7 @@ class FaceStore:
                 and not any(inside(k, d) for d in unreadable)]
 
     def count_faces(self, paths) -> tuple[int, int]:
-        """(volti nelle foto indicate, quanti hanno un nome)."""
+        """(faces in the given photos, how many have a name)."""
         total = named = 0
         with self._lock:
             for p in paths:
@@ -633,8 +632,8 @@ class FaceStore:
             self._db.commit()
 
     def clear_all(self) -> list[str]:
-        """Cancella tutti i dati dei volti (impronte, ritagli, persone). Restituisce le etichette
-        delle persone, così si possono togliere anche dalle foto."""
+        """Deletes all face data (embeddings, crops, people). Returns the people's labels, so they can
+        be removed from the photos too."""
         with self._lock:
             self.files_version += 1
             labels = [r[0] for r in self._db.execute("SELECT label FROM persons ORDER BY label")]
@@ -649,7 +648,7 @@ class FaceStore:
         return labels
 
     def stats(self) -> tuple[int, int, int]:
-        """(foto analizzate, volti, volti da identificare)."""
+        """(analyzed photos, faces, faces to identify)."""
         with self._lock:
             scanned = self._db.execute("SELECT COUNT(*) FROM scanned").fetchone()[0]
             total = self._db.execute("SELECT COUNT(*) FROM faces").fetchone()[0]
@@ -664,9 +663,9 @@ class FaceStore:
 
 def analyze_paths(engine: FaceEngine, store: FaceStore, paths, threshold: float | None,
                   progress=None, cancelled=None) -> list[tuple[str, int]]:
-    """Analizza le foto non ancora analizzate (o modificate) e associa i volti noti; con `threshold`
-    None non associa niente e i volti nuovi restano da identificare.
-    Restituisce [(chiave foto, id persona)] per i volti riconosciuti automaticamente."""
+    """Analyzes the photos not analyzed yet (or modified) and links the known faces; with `threshold`
+    None it links nothing and the new faces stay to be identified.
+    Returns [(photo key, person id)] for the faces recognized automatically."""
     from .media import is_image
     paths = [p for p in paths if is_image(p)]
     todo = []

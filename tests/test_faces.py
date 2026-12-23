@@ -75,13 +75,13 @@ def test_ignore_unassign_merge(store, tmp_path):
     ids = add(store, tmp_path, "a.jpg", near(v), near(v))
     store.ignore([ids[1]])
     assert store.unknown_groups(0.38) == [[ids[0]]]
-    assert store.auto_assign([ids[1]], 0.38) == []  # gli ignorati non vengono mai proposti
+    assert store.auto_assign([ids[1]], 0.38) == []  # ignored faces are never suggested
     a, b = store.create_person("Chiara"), store.create_person("Chiara")
     store.assign([ids[0]], b.id)
     store.merge_persons(b.id, a.id)
     assert store.face(ids[0]).person == a.id and [p.id for p in store.persons()] == [a.id]
     left = store.unassign([ids[0]])
-    assert left == {(store.key(str(tmp_path / "a.jpg")), "Chiara")}  # la foto perde l'etichetta
+    assert left == {(store.key(str(tmp_path / "a.jpg")), "Chiara")}  # the photo loses the tag
     assert store.face(ids[0]).person is None
 
 
@@ -104,7 +104,7 @@ def test_move_and_clear(store, tmp_path):
     assert labels == ["Chiara"] and store.persons() == [] and store.face(ids[0]) is None
 
 
-@pytest.mark.skipif(not faces.models_available(), reason="modelli non scaricati")
+@pytest.mark.skipif(not faces.models_available(), reason="models not downloaded")
 def test_engine_on_blank_image(tmp_path):
     from PIL import Image
     p = tmp_path / "vuota.jpg"
@@ -117,6 +117,6 @@ def test_copy_keys(store, tmp_path):
     ids = add(store, tmp_path, "a.jpg", near(v))
     p = store.create_person("Chiara")
     store.assign(ids, p.id)
-    store.copy_keys([(str(tmp_path / "a.jpg"), str(tmp_path / "copia.jpg"))])
-    assert store.labels_of_key(str(tmp_path / "copia.jpg")) == ["Chiara"]
+    store.copy_keys([(str(tmp_path / "a.jpg"), str(tmp_path / "copy.jpg"))])
+    assert store.labels_of_key(str(tmp_path / "copy.jpg")) == ["Chiara"]
     assert store.persons()[0].photos == 2
