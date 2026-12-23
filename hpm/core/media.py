@@ -170,10 +170,13 @@ def _mvhd_date(f, s: int) -> datetime | None:
     secs = struct.unpack(">Q" if version == 1 else ">I", f.read(8 if version == 1 else 4))[0]
     if secs == 0:
         return None
-    dt = _QT_EPOCH + timedelta(seconds=secs)
-    if dt.year < _MIN_YEAR:
+    try:
+        dt = _QT_EPOCH + timedelta(seconds=secs)
+        if plausible(dt) is None:
+            return None
+        return plausible(dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None))  # mvhd is in UTC
+    except (OverflowError, OSError, ValueError):  # corrupted date
         return None
-    return plausible(dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None))  # mvhd is in UTC
 
 
 def video_date(path: str | os.PathLike) -> datetime | None:
@@ -227,7 +230,20 @@ def file_date(path: str | os.PathLike) -> datetime:
         candidates.append(birth)
     elif os.name == "nt":
         candidates.append(st.st_ctime)  # on Windows ctime is the creation date
-    return datetime.fromtimestamp(min(candidates))
+    dates = [_from_timestamp(t) for t in candidates]
+    # a date before the digital cameras is a wrong one: the other, if good, is better
+    return min([d for d in dates if d.year >= _MIN_YEAR] or dates)
+
+
+def _from_timestamp(seconds: float) -> datetime:
+    """Like datetime.fromtimestamp, which on Windows fails with dates before 1970."""
+    try:
+        return datetime.fromtimestamp(seconds)
+    except (OSError, OverflowError, ValueError):
+        try:
+            return datetime(1970, 1, 1) + timedelta(seconds=seconds)
+        except OverflowError:
+            return datetime(1970, 1, 1)
 
 
 def media_date(path: str | os.PathLike) -> datetime:
@@ -253,8 +269,13 @@ def format_date(dt: datetime) -> str:
     return f"{dt.day} {month.lower() if language() == 'it' else month} {dt.year}, {dt:%H:%M}"
 
 
+def skipped_folder(name: str) -> bool:
+    """Hidden folders and those of Windows, among which the trash of each drive."""
+    return name.startswith(".") or name.casefold() in ("$recycle.bin", "recycler", "system volume information")
+
+
 def iter_media(root: str | os.PathLike, recursive: bool = True, errors: list | None = None):
-    """Walks the folder returning the paths of the media files (skips hidden folders). Folders that
+    """Walks the folder returning the paths of the media files (skips hidden and system folders). Folders that
     can't be read (permissions) end up in `errors`, if given."""
     root = str(root)
     if not recursive:
@@ -269,7 +290,7 @@ def iter_media(root: str | os.PathLike, recursive: bool = True, errors: list | N
             return
         return
     for dirpath, dirnames, filenames in os.walk(root, onerror=errors.append if errors is not None else None):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if not skipped_folder(d))
         for name in sorted(filenames, key=str.lower):
             if is_media(name):
                 yield os.path.join(dirpath, name)

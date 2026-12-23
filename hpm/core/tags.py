@@ -47,10 +47,16 @@ def clean_name(name: str) -> str:
     return " ".join(name.split())
 
 
+_AT_ONCE = 20  # beyond this many files their fingerprints are computed in background
+
+
 class TagStore:
     def __init__(self, db_path: str):
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self._lock = threading.RLock()
+        self._to_read: dict[str, None] = {}  # files whose fingerprint is still to be computed, in order
+        self._reader: threading.Thread | None = None
+        self._closed = False
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -155,6 +161,41 @@ class TagStore:
             wanted = set(ids)
             return {k for k, t in self._by_key.items() if wanted.issubset(t)}
 
+    # --- fingerprints --------------------------------------------------------
+    # they need reading the files: for many photos, or on a network drive, it takes a while. The tags are saved
+    # at once and the fingerprints follow; those still missing when the app is closed are resumed by relink
+    def _fingerprint_later(self, keys: Iterable[str]):
+        with self._lock:
+            self._to_read.update(dict.fromkeys(keys))
+            if self._to_read and self._reader is None and not self._closed:
+                self._reader = threading.Thread(target=self._read_fingerprints, daemon=True)
+                self._reader.start()
+
+    def _read_fingerprints(self):
+        while True:
+            with self._lock:
+                keys = list(self._to_read)[:50]
+                if self._closed or not keys:
+                    self._reader = None
+                    return
+            found = []
+            for k in keys:
+                if self._closed:
+                    break
+                fp = fingerprint(k)
+                if fp:
+                    found.append((fp, k))
+            with self._lock:
+                if self._closed:
+                    self._reader = None
+                    return
+                if found:
+                    self._db.executemany("UPDATE photos SET fp = ? WHERE key = ?", found)
+                    self._db.executemany("UPDATE album_photos SET fp = ? WHERE key = ?", found)
+                    self._db.commit()
+                for k in keys:
+                    self._to_read.pop(k, None)
+
     # --- writing ------------------------------------------------------------
     def add(self, paths: Iterable[str], name: str):
         paths = list(paths)
@@ -164,17 +205,20 @@ class TagStore:
             tid = self._tag_id(name, True)
             if tid is None:
                 return
-            seq = self._next_seq()
+            seq, now, added = self._next_seq(), len(paths) <= _AT_ONCE, []
             for p in paths:
                 k = self.key(p)
                 if tid in self._by_key.get(k, ()):
                     continue
+                added.append(k)
                 self._db.execute("INSERT INTO photos(key, fp) VALUES (?, ?) ON CONFLICT(key) DO "
-                                 "UPDATE SET fp = COALESCE(excluded.fp, photos.fp)", (k, fingerprint(p)))
+                                 "UPDATE SET fp = COALESCE(excluded.fp, photos.fp)", (k, fingerprint(p) if now else None))
                 self._db.execute("INSERT OR IGNORE INTO photo_tags VALUES (?, ?, ?)", (k, tid, seq))
                 self._by_key.setdefault(k, []).append(tid)
                 seq += 1
             self._db.commit()
+            if not now:
+                self._fingerprint_later(added)
 
     def remove(self, paths: Iterable[str], name: str):
         with self._lock:
@@ -219,30 +263,40 @@ class TagStore:
             self._db.commit()
             self._load()
 
-    def copy_tags(self, pairs: Iterable[tuple[str, str]]):
-        """Copies the tags from source to destination (copied files)."""
+    def copy_tags(self, pairs: Iterable[tuple[str, str]], same_file: bool = False):
+        """Copies the tags from source to destination (copied files). `same_file`: the content is the same
+        too, so with many files the fingerprint is that of the source."""
+        pairs = list(pairs)
         with self._lock:
-            seq = self._next_seq()
+            seq, now, copied = self._next_seq(), len(pairs) <= _AT_ONCE, []
             for src, dst in pairs:
                 ids = self._by_key.get(self.key(src))
                 if not ids:
                     continue
                 k = self.key(dst)
+                fp = fingerprint(dst) if now else None
+                if not now and same_file:
+                    row = self._db.execute("SELECT fp FROM photos WHERE key = ?", (self.key(src),)).fetchone()
+                    fp = row[0] if row else None
+                if fp is None:
+                    copied.append(k)
                 self._db.execute("INSERT INTO photos(key, fp) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
-                                 "fp = COALESCE(excluded.fp, photos.fp)", (k, fingerprint(dst)))
+                                 "fp = COALESCE(excluded.fp, photos.fp)", (k, fp))
                 for t in ids:
                     if t not in self._by_key.get(k, ()):
                         self._db.execute("INSERT OR IGNORE INTO photo_tags VALUES (?, ?, ?)", (k, t, seq))
                         self._by_key.setdefault(k, []).append(t)
                         seq += 1
             self._db.commit()
+            if not now:
+                self._fingerprint_later(copied)
 
     def move_tags(self, pairs: Iterable[tuple[str, str]]):
         """Tags and albums follow the files that are moved or renamed."""
         pairs = list(pairs)
         with self._lock:
-            self.copy_tags(pairs)
-            self.replace_in_albums(pairs)
+            self.copy_tags(pairs, same_file=True)
+            self.replace_in_albums(pairs, same_file=True)
         self.forget(src for src, dst in pairs if self.key(src) != self.key(dst))
 
     def forget(self, paths: Iterable[str]):
@@ -268,6 +322,9 @@ class TagStore:
         fingerprint among `existing_paths`. Returns how many were linked again."""
         with self._lock:
             known = self.known_keys()
+            self._fingerprint_later([k for (k,) in self._db.execute(
+                "SELECT key FROM photos WHERE fp IS NULL UNION SELECT key FROM album_photos WHERE fp IS NULL")
+                if k not in self._to_read and os.path.exists(k)])
             # those on a disconnected drive are not missing: their tags stay
             missing = {k for k in known if not os.path.exists(k) and volume_present(k)}
             if not missing:
@@ -348,10 +405,12 @@ class TagStore:
 
     def add_to_album(self, album: int, paths: Iterable[str]) -> int:
         """Adds the photos at the end, in the given order. Returns how many were not there yet."""
+        paths = list(paths)
         with self._lock:
             keys = self._album_keys.get(album)
             if keys is None:
                 return 0
+            now = len(paths) <= _AT_ONCE
             present, before = set(keys), len(keys)
             seq = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM album_photos WHERE album = ?",
                                    (album,)).fetchone()[0]
@@ -359,10 +418,12 @@ class TagStore:
                 k = self.key(p)
                 if k not in present:
                     seq += 1
-                    self._db.execute("INSERT INTO album_photos VALUES (?, ?, ?, ?)", (album, k, fingerprint(p), seq))
+                    self._db.execute("INSERT INTO album_photos VALUES (?, ?, ?, ?)", (album, k, fingerprint(p) if now else None, seq))
                     present.add(k)
                     keys.append(k)
             self._db.commit()
+            if not now:
+                self._fingerprint_later(keys[before:])
             return len(keys) - before
 
     def remove_from_album(self, album: int, paths: Iterable[str]):
@@ -385,15 +446,19 @@ class TagStore:
             self._db.commit()
             self._album_keys[album] = keys
 
-    def replace_in_albums(self, pairs: Iterable[tuple[str, str]]):
+    def replace_in_albums(self, pairs: Iterable[tuple[str, str]], same_file: bool = False):
         """In the albums the second photo of each pair takes the place of the first one."""
+        pairs = list(pairs)
         with self._lock:
+            now, later = len(pairs) <= _AT_ONCE, []
             for src, dst in pairs:
                 a, b = self.key(src), self.key(dst)
                 if a == b:
                     continue
                 albums = self._albums_with(a)
-                fp = fingerprint(dst) if albums else None
+                fp = fingerprint(dst) if albums and now else None
+                if albums and not now and not same_file:
+                    later.append(b)
                 for album in albums:
                     keys = self._album_keys[album]
                     if b in keys:
@@ -404,6 +469,7 @@ class TagStore:
                                          "WHERE album = ? AND key = ?", (b, fp, album, a))
                         keys[keys.index(a)] = b
             self._db.commit()
+            self._fingerprint_later(later)
 
     # --- undo ---------------------------------------------------------------
     def links(self) -> dict[tuple[str, str], tuple[int, str | None]]:
@@ -447,5 +513,6 @@ class TagStore:
             copy_db(self._db, path)
 
     def close(self):
+        self._closed = True
         with self._lock:
             self._db.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
@@ -202,6 +202,8 @@ class LibraryPage(QWidget):
         self.folder = ""
         self.unreachable = ""  # folder that couldn't be opened (e.g. disconnected drive): “Refresh” tries again
         self.changes: tuple[list[str], list[str]] = ([], [])  # files new and missing since the last opening
+        self._removing = False  # photos are being removed from the grids: the counts are updated at the end
+        self._stale = False    # something changed while the library was being read: it must be read again
         self._quiet = False    # the next read doesn't report changed files (HPM moved them)
         self.task: Task | None = None
         self.exporter = Exporter(settings, self)
@@ -458,7 +460,28 @@ class LibraryPage(QWidget):
         clear_b.setProperty("compact", True)
         l.addWidget(clear_b)
         self.sel_bar.hide()
+        self._bar_timer = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval() + 50)
+        self._bar_timer.timeout.connect(self._show_selection_bar)
         return self.sel_bar
+
+    def _show_selection_bar(self):
+        """After a click: at once, the second click of a double click would fall on the bar."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:  # still selecting by dragging
+            self._bar_timer.start()
+        else:
+            self._set_selection_bar(bool(self.current_grid().selected_entries()))
+
+    def _set_selection_bar(self, on: bool):
+        """The bar takes its space above the photos, which stay where they are on the screen."""
+        self._bar_timer.stop()
+        if on == (not self.sel_bar.isHidden()):
+            return
+        grid = self.current_grid()
+        before = grid.mapTo(self, QPoint()).y()
+        self.sel_bar.setVisible(on)
+        if grid.isVisible():
+            self.layout().activate()
+            grid.shift(grid.mapTo(self, QPoint()).y() - before)
 
     def _open_selected(self):
         g = self.current_grid()
@@ -508,6 +531,8 @@ class LibraryPage(QWidget):
         run_modal(TagDialog(self.tags, paths, self.window()))
 
     def _update_trash(self):
+        if self._removing:
+            return
         n = 0 if self.stack.currentWidget() is self.empty else len(self.current_grid().selected_entries())
         self.trash_btn.setEnabled(n > 0)
         total = len(self.current_grid().model_.entries())
@@ -516,11 +541,17 @@ class LibraryPage(QWidget):
             back = all(is_private(e.path, self.root) for e in sel)
             self.private_b.setText(tr("Remove from private") if back else tr("Move to private"))
         self.sel_count.setText(trn(n, "{n} item selected of {total}", "{n} items selected of {total}", total=total))
-        self.sel_bar.setVisible(n > 0)
+        if n and self.sel_bar.isHidden() and (self._bar_timer.isActive() or self.current_grid().clicking):
+            if not self._bar_timer.isActive():
+                self._bar_timer.start()
+        else:
+            self._set_selection_bar(n > 0)
         self.album_remove_b.setEnabled(n > 0)
 
     def _update_view_count(self):
         """How many photos and videos (and folders) the current view shows."""
+        if self._removing:
+            return
         if self.stack.currentWidget() is self.empty or not self.root or \
                 (self.stack.currentIndex() == 4 and self.current_album() is None) or \
                 (self.stack.currentIndex() == 3 and not self._selected_tags() and not self.tag_grid.model_.items):
@@ -584,6 +615,7 @@ class LibraryPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         if done:
+            self._stale = True
             self.tags.move_tags(done)
             # private photos leave no traces in the caches: thumbnails and dates of the old paths
             mtimes = {e.path: e.mtime for e in self.entries}
@@ -600,7 +632,7 @@ class LibraryPage(QWidget):
             for src, dst in done:
                 e = old.get(src)
                 if e:
-                    rows.append((dst, e.mtime, os.path.getsize(dst), e.date.timestamp()))
+                    rows.append((dst, e.mtime, os.path.getsize(dst), e.date.isoformat()))
             self.dates.store(rows)  # nothing to read again: the shooting date is the same
             entries = [Entry(new_path[e.path], e.date, e.mtime) if e.path in new_path else e
                        for e in self.entries]
@@ -616,6 +648,16 @@ class LibraryPage(QWidget):
 
     def _remove_entries(self, paths: list[str]):
         gone = set(paths)
+        self._stale = True
+        self._removing = True
+        try:
+            self._remove_from_views(gone)
+        finally:
+            self._removing = False
+        self._update_view_count()
+        self.changed.emit()
+
+    def _remove_from_views(self, gone: set[str]):
         # like Finder and Photos: after deleting, the photo that came next becomes the current one
         rows = {}
         for g in self._grids():
@@ -639,8 +681,6 @@ class LibraryPage(QWidget):
             self._select_row(self.folder_grid, rows[self.folder_grid])
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
-        self._update_trash()
-        self.changed.emit()
 
     @staticmethod
     def _select_row(grid: MediaGrid, row: int):
@@ -664,6 +704,7 @@ class LibraryPage(QWidget):
             mtime = os.path.getmtime(path)
         except OSError:
             return
+        self._stale = True
         self.provider.invalidate(path)
         old = next((e for e in self.entries if e.path == path), None)
         if old is None:
@@ -720,6 +761,7 @@ class LibraryPage(QWidget):
         self._quiet = self._quiet or quiet
         if self.task:
             self.task.cancel()
+        self._stale = False
         # self.root stays that of the library shown until the new one is ready: the actions on the
         # photos still on screen (private, trash…) must act on their own library
         root = os.path.normpath(root)
@@ -780,6 +822,11 @@ class LibraryPage(QWidget):
             return
         entries, relinked, unreadable, (new, missing), first_time, gone = result
         self.task = None
+        if self._stale:  # photos deleted, moved or modified while reading would come back as they were
+            if relinked:
+                self.tags.changed.emit()
+            self.load(root)
+            return
         self.root = root
         self.unreachable = ""
         self.settings.setValue("library_root", root)

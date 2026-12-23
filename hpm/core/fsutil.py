@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 import sys
 import unicodedata
 from typing import Callable, Iterable
@@ -156,6 +157,27 @@ def free_name(folder: str, name: str) -> str:
     return free_path(folder, lambda n: name if n is None else f"{stem}_{n}{ext}")
 
 
+def make_writable(path: str) -> int:
+    """Removes the read-only attribute (on Windows it also prevents deleting). Returns the previous mode."""
+    mode = os.stat(path).st_mode
+    if not mode & stat.S_IWRITE:
+        os.chmod(path, mode | stat.S_IWRITE)
+    return mode
+
+
+def _remove(path: str):
+    """Deletes the file even if it is read-only; if that isn't possible it stays as it was."""
+    try:
+        os.remove(path)
+    except PermissionError:
+        mode = make_writable(path)
+        try:
+            os.remove(path)
+        except OSError:
+            os.chmod(path, mode)
+            raise
+
+
 def transfer(src: str, dst: str, copy: bool):
     """Copies or moves without ever leaving a half-written file at `dst`: it writes to a temporary file
     in the same folder and renames it only when the copy is complete. It never overwrites."""
@@ -176,12 +198,17 @@ def transfer(src: str, dst: str, copy: bool):
         os.replace(part, dst)
     except BaseException:
         try:
-            os.remove(part)
+            _remove(part)
         except OSError:
             pass
         raise
     if not copy:
-        os.remove(src)
+        try:
+            _remove(src)
+        except OSError:  # e.g. in use: the file stays where it was, not in both places
+            if os.path.exists(src):
+                _remove(dst)
+            raise
 
 
 def _send2trash(path: str):

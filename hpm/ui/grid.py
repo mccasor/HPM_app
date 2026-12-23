@@ -57,13 +57,18 @@ class MediaModel(QAbstractListModel):
     def remove_paths(self, paths: set[str]) -> int:
         """Removes the given photos without resetting the model (the view stays where it was)."""
         rows = [i for i, it in enumerate(self.items) if isinstance(it, Entry) and it.path in paths]
-        for i in reversed(rows):
-            self.beginRemoveRows(QModelIndex(), i, i)
-            del self.items[i]
+        removed = 0
+        while rows:  # from the bottom, a block of consecutive rows at a time
+            last = first = rows.pop()
+            while rows and rows[-1] == first - 1:
+                first = rows.pop()
+            self.beginRemoveRows(QModelIndex(), first, last)
+            del self.items[first:last + 1]
             self.endRemoveRows()
-        if rows:
+            removed += last - first + 1
+        if removed:
             self._reindex()
-        return len(rows)
+        return removed
 
     def replace_entries(self, by_path: dict[str, Entry]):
         """Updates the given entries (e.g. rotated photo: its modification date changes)."""
@@ -343,6 +348,8 @@ class MediaGrid(QListView):
         self.setWordWrap(False)
         self.target_size = 180
         self._drop_row: int | None = None
+        self.clicking = False  # a mouse button is being pressed or released on the photos
+        self._shifting = False
         self.activated.connect(self._on_activated)
 
         self.popup = None
@@ -360,6 +367,31 @@ class MediaGrid(QListView):
             self._hide_timer = QTimer(self, singleShot=True, interval=1400)
             self._hide_timer.timeout.connect(self._fade_out)
             self.verticalScrollBar().valueChanged.connect(self._update_popup)
+
+    def _mouse(self, handler, e):
+        self.clicking = True
+        try:
+            handler(e)
+        finally:
+            self.clicking = False
+
+    def mousePressEvent(self, e):
+        self._mouse(super().mousePressEvent, e)
+
+    def mouseMoveEvent(self, e):
+        self._mouse(super().mouseMoveEvent, e)
+
+    def mouseReleaseEvent(self, e):
+        self._mouse(super().mouseReleaseEvent, e)
+
+    def shift(self, dy: int):
+        """Scrolls to keep the photos where they are on the screen when the grid itself moves."""
+        self._shifting = True  # it isn't the user scrolling: the date isn't shown
+        try:
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + dy)
+        finally:
+            self._shifting = False
 
     def keyPressEvent(self, e):
         # on macOS Qt doesn't turn Enter into 'activated': we do it ourselves, the same on every system
@@ -494,7 +526,7 @@ class MediaGrid(QListView):
         return it if isinstance(it, Entry) else None
 
     def _update_popup(self):
-        e = self.top_left_entry()
+        e = None if self._shifting else self.top_left_entry()
         if e is None:
             return
         self.popup.setText(month_label(e.date))

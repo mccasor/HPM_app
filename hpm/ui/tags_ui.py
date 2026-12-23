@@ -197,6 +197,13 @@ class TagPanel(QWidget):
         self.paths = list(paths)
         self.refresh()
 
+    def keyPressEvent(self, e):
+        # Enter only adds the tag: it doesn't press the buttons of the window too
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            e.accept()
+        else:
+            super().keyPressEvent(e)
+
     def _add_typed(self):
         name = typed_name(self.edit.text())
         if name and self.paths:
@@ -313,6 +320,8 @@ class TagPhotosDialog(QDialog):
         ok = QPushButton(tr("Done"))
         ok.setObjectName("primary")
         ok.clicked.connect(self.accept)
+        for b in (all_b, untagged_b, ok):
+            b.setAutoDefault(False)
         side = QWidget()
         side.setObjectName("tagSide")
         sl = QVBoxLayout(side)

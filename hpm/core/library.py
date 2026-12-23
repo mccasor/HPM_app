@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Callable
 
 from .fsutil import inside, path_key
-from .media import is_video, iter_media, media_date
+from .media import is_video, iter_media, media_date, skipped_folder
 
 
 @dataclass(frozen=True)
@@ -135,7 +135,10 @@ def scan_library(root: str, cache: DateCache | None = None,
         if hit and hit[0] == mtime and hit[1] == size:
             dt = hit[2]
         else:
-            dt = media_date(p)
+            try:
+                dt = media_date(p)
+            except OSError:  # removed in the meantime
+                continue
             fresh.append((p, mtime, size, dt.isoformat()))
             if cache and len(fresh) >= 500:
                 cache.store(fresh)
@@ -161,7 +164,7 @@ def group_by_month(entries: list[Entry]) -> dict[int, dict[int, list[Entry]]]:
 def subfolders(folder: str) -> list[str]:
     try:
         with os.scandir(folder) as it:
-            dirs = [e.path for e in it if e.is_dir() and not e.name.startswith(".")]
+            dirs = [e.path for e in it if e.is_dir() and not skipped_folder(e.name)]
     except OSError:
         return []
     return sorted(dirs, key=lambda p: os.path.basename(p).lower())

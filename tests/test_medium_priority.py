@@ -25,7 +25,8 @@ def _run(opts):
 
 
 # --- #8 -------------------------------------------------------------------------------------------
-def test_tag_reads_while_a_thread_moves_tags(tmp_path):
+def test_tag_reads_while_a_thread_moves_tags(tmp_path, monkeypatch):
+    monkeypatch.setattr("hpm.core.tags.fingerprint", lambda path: "1:x")  # the files don't exist
     store = TagStore(str(tmp_path / "tags.sqlite"))
     paths = [str(tmp_path / f"p{i}.jpg") for i in range(300)]
     store.add(paths, "Sea")

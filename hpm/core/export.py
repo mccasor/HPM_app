@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from ..i18n import tr
-from .fsutil import compare_key, free_path
+from .fsutil import compare_key, free_path, make_writable
 from .media import exif_date, ext_of, is_image, media_date
 
 ORIGINAL = "original"
@@ -301,8 +301,10 @@ def export(paths: list[str], target: str, opts: Options, new_folder: bool = Fals
             tmp = os.path.join(work, f"{i}{os.path.splitext(names[i])[1]}")
             try:
                 export_file(paths[i], tmp, opts)
+                make_writable(tmp)  # like the original it may be read-only: it couldn't be deleted
             except BaseException:
                 if os.path.exists(tmp):
+                    make_writable(tmp)
                     os.remove(tmp)
                 raise
             return tmp

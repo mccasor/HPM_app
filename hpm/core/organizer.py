@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -229,6 +230,24 @@ def _is_free(target: str, taken: set[str], reuse: str | None, reserved: frozense
     return key not in reserved and not os.path.exists(target)
 
 
+def _own_number(base_name: Callable[[int | None], str], lead: MediaItem, folder: str,
+                first: int | None, start: int) -> int | None:
+    """The number (from `first` up to `start`) that `lead` already has in `folder`, otherwise `start`."""
+    if not same_path(os.path.dirname(lead.path), folder):
+        return start
+    stem = os.path.splitext(lead.name)[0]
+    if compare_key(stem) == compare_key(base_name(first)):
+        return first
+    for digits in set(re.findall(r"\d+", stem)):
+        # with the date in the name the number may be attached to other digits: all the endings are tried
+        for i in range(len(digits)):
+            for j in range(i + 1, min(len(digits), i + 7) + 1):
+                n = int(digits[i:j])
+                if 0 < n < start and compare_key(stem) == compare_key(base_name(n)):
+                    return n
+    return start
+
+
 def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     """Computes the target path of each file avoiding collisions with existing files and between
     files of the same plan. The files of one shot (same base name in the same folder) get the same name
@@ -240,6 +259,9 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     listing: dict[str, dict[str, str]] = {}
     out = []
     counter_always = naming.uses_counter(opts.name_template)
+    # where to start counting for the names already used: with thousands of photos of the same month, trying
+    # all the numbers from 1 for each one would take minutes
+    following: dict[tuple, int] = {}
     by_tag = naming.uses_tag(opts.folder_template, opts.name_template)
     for shot in sorted(_shots(items), key=lambda g: (g[0].date, g[0].name)):
         lead = shot[0]  # date, folder and tag of the shot are those of the photo
@@ -255,9 +277,19 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
         for it in shot:
             extras[it.path] = [sc for sc in _sidecars(it, listing) if compare_key(sc[0]) not in seen]
             seen.update(compare_key(sc[0]) for sc in extras[it.path])
+
+        def base_name(n):
+            return os.path.splitext(naming.file_name(opts.name_template, lead.date, lead.name, n, tag))[0]
+
         n = 1 if counter_always else None
+        kinds = sorted({os.path.splitext(it.name)[1].lower() for it in shot}
+                       | {suffix for pairs in extras.values() for _, suffix in pairs})
+        series = (compare_key(os.path.join(folder, base_name(n))), *kinds)
+        if series in following:
+            # the lower numbers are taken, unless this file is the one that has it
+            n = _own_number(base_name, lead, folder, n, following[series])
         while True:
-            base = os.path.splitext(naming.file_name(opts.name_template, lead.date, lead.name, n, tag))[0]
+            base = base_name(n)
             targets = [(it, os.path.join(folder, base + os.path.splitext(it.name)[1].lower()))
                        for it in shot]
             side = {it.path: [(src, os.path.join(folder, base + suffix)) for src, suffix in extras[it.path]]
@@ -266,7 +298,8 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
                 _is_free(t, taken, src) for pairs in side.values() for src, t in pairs)
             if ok and len({compare_key(t) for _, t in targets}) == len(targets):
                 break
-            n = 1 if n is None else n + 1
+            n = 1 if n is None else max(n + 1, following.get(series, 0))
+        following[series] = max(following.get(series, 1), n or 1)
         for it, target in targets:
             taken.add(compare_key(target))
             taken.update(compare_key(t) for _, t in side[it.path])
