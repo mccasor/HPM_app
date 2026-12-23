@@ -178,7 +178,7 @@ def test_stage_and_replace_after_exit(tmp_path):
 @mac_only
 def test_stage_refuses_wrong_version_or_app(tmp_path):
     bundle = _fake_app(tmp_path / "Applications", "1.0.0", "old")
-    with pytest.raises(selfupdate.UpdateError, match="versione"):
+    with pytest.raises(selfupdate.UpdateError, match="contains version"):
         selfupdate.stage(_fake_dmg(tmp_path, "1.1.0"), str(bundle), "1.2.0")
     with pytest.raises(selfupdate.UpdateError, match="another app"):
         selfupdate.stage(

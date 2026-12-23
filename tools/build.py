@@ -4,8 +4,8 @@ Usage:  python tools/build.py
 The .dmg can only be created on a Mac (it needs hdiutil): otherwise use the GitHub Actions
 workflow in .github/workflows/build.yml, which produces both.
 
-The version comes from the git tag vX.Y.Z (in CI the one that started the build); without a tag it
-is the base one of hpm/__init__.py. On macOS the build stops if a bundled library needs a macOS more
+The version is that of the git tag vX.Y.Z that started the build in CI; otherwise the higher between
+the last tag and the one in hpm/__init__.py. On macOS the build stops if a bundled library needs a macOS more
 recent than MIN_MACOS: install the dependencies with tools/install_deps.py.
 """
 
@@ -33,12 +33,9 @@ def _base_version() -> str:
 
 
 def resolve_version() -> str:
-    """vX.Y.Z from the tag (GITHUB_REF_NAME in CI, otherwise the last git tag), or else the base version."""
-    tag = (
-        os.environ.get("GITHUB_REF_NAME", "")
-        if os.environ.get("GITHUB_REF_TYPE") == "tag"
-        else ""
-    )
+    """The tag that started the build in CI; otherwise the higher between the last tag and the base version."""
+    in_ci = os.environ.get("GITHUB_REF_TYPE") == "tag"
+    tag = os.environ.get("GITHUB_REF_NAME", "") if in_ci else ""
     if not tag:
         try:
             tag = subprocess.run(
@@ -51,7 +48,9 @@ def resolve_version() -> str:
         except (OSError, subprocess.CalledProcessError):
             tag = ""
     m = re.fullmatch(r"v?(\d+\.\d+\.\d+)", tag)
-    return m.group(1) if m else _base_version()
+    if not m:
+        return _base_version()
+    return m.group(1) if in_ci else max(m.group(1), _base_version(), key=_version_tuple)
 
 
 def write_version(version: str):

@@ -1,4 +1,4 @@
-__version__ = "1.0.0"  # base version; the build uses the one of the git tag vX.Y.Z (written in hpm/_version.py)
+__version__ = "1.1.5"  # the build uses it unless the git tag vX.Y.Z is higher (see tools/build.py)
 MIN_MACOS = "12.0"     # oldest macOS supported: the dependencies are chosen accordingly
 
 try:

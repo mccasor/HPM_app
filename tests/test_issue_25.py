@@ -65,15 +65,11 @@ def test_edge_cases():
 
 def test_speed_5000():
     embs = clustered(5000, 5, 0.9, 5)  # a few large groups: millions of similar pairs
-    # the limit is relative to the speed of the computer (the Intel Macs of the CI are much slower):
-    # one comparison of each face with all the others. Grouping usually costs 3-5 times that
-    t = time.perf_counter()
-    for e in embs:
-        (embs @ e).argmax()
-    one_pass = time.perf_counter() - t
+    # about 1 s on a PC, 6-9 s on the Intel Macs of the CI. The limit is wide on purpose: it only has
+    # to catch an algorithm that looks at all the pairs again at every join (minutes)
     t = time.perf_counter()
     groups = similarity_groups(embs, 0.38)
-    assert time.perf_counter() - t < 15 * one_pass
+    assert time.perf_counter() - t < 30
     assert sum(map(len, groups)) == 5000
 
 
