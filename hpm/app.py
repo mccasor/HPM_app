@@ -28,7 +28,7 @@ from .ui.tasks import Task
 APP_NAME = "Home Photo Manager"
 MAC = sys.platform == "darwin"
 CMD = "⌘" if MAC else "Ctrl+"
-UPDATE_EVERY = 24 * 3600  # automatic update check at most once a day
+REMIND_AFTER = 24 * 3600  # after “Later”, the same version is announced again at startup only after a day
 
 def shortcuts() -> list:
     return [
@@ -307,8 +307,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(24, 20, 24, 16)
         auto = QCheckBox(tr("Automatically check for updates"))
         auto.setChecked(self.settings.value("updates/auto", True, type=bool))
-        note = QLabel(tr("Once a day, at startup, the app asks GitHub which version is the latest. No personal "
-                         "data is sent."))
+        note = QLabel(tr("At startup the app asks GitHub which version is the latest. No personal data is sent."))
         note.setWordWrap(True)
         note.setObjectName("hint")
         lay.addWidget(auto)
@@ -325,15 +324,11 @@ class MainWindow(QMainWindow):
 
     # --- updates -------------------------------------------------------------
     def check_updates(self, manual: bool):
-        """Asks GitHub for the latest version. Automatic: at most once a day, and silent if there is
+        """Asks GitHub for the latest version. Automatic: at every start, and silent if there is
         nothing new or the network doesn't answer."""
         from .core import updates
         if self.update_task and self.update_task.running():
             return
-        if not manual:
-            last = float(self.settings.value("updates/last_check", 0) or 0)
-            if time.time() - last < UPDATE_EVERY:
-                return
         self.update_task = Task(lambda task: updates.latest_release(__version__))
         self.update_task.finished.connect(lambda rel: self._on_update_info(rel, manual))
         self.update_task.failed.connect(lambda msg: self._on_update_failed(msg, manual))
@@ -343,14 +338,16 @@ class MainWindow(QMainWindow):
 
     def _on_update_info(self, rel, manual: bool):
         from .core import selfupdate, updates
-        self.settings.setValue("updates/last_check", time.time())
         self.statusBar().clearMessage()
         if not updates.is_newer(rel.version, __version__):
             if manual:
                 QMessageBox.information(self, tr("Updates"), tr("You already have the latest version "
                                                                   "({version}).", version=__version__))
             return
-        bundle = selfupdate.current_bundle()
+        if not manual and self.settings.value("updates/later_version", "") == rel.version:
+            if 0 <= time.time() - float(self.settings.value("updates/later_time", 0) or 0) < REMIND_AFTER:
+                return
+        bundle = selfupdate.current_app()
         asset = updates.asset_for(rel) if bundle else None
         installable = bool(asset) and selfupdate.can_replace(bundle)
         box = QMessageBox(QMessageBox.Icon.Information, tr("Update available"),
@@ -380,6 +377,9 @@ class MainWindow(QMainWindow):
             self.install_update(rel, asset, bundle)
         elif box.clickedButton() is page:
             QDesktopServices.openUrl(QUrl(rel.url))
+        else:
+            self.settings.setValue("updates/later_version", rel.version)
+            self.settings.setValue("updates/later_time", time.time())
 
     def install_update(self, rel, asset, bundle: str):
         """Downloads the new version, verifies it, prepares it next to the app and installs it on exit."""
@@ -539,6 +539,7 @@ class MainWindow(QMainWindow):
 
 
 def main() -> int:
+    from .core import selfupdate
     # the FFmpeg logs (video thumbnails) are of no use to the user
     os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia*=false")
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -571,4 +572,7 @@ def main() -> int:
         app.setQuitOnLastWindowClosed(True)
 
     open_window()
-    return app.exec()
+    QTimer.singleShot(5000, selfupdate.cleanup)  # by then the replaced version has closed
+    code = app.exec()
+    selfupdate.apply_pending()
+    return code

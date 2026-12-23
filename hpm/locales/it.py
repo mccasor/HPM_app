@@ -42,8 +42,8 @@ TEXTS = {
     "<h3>{app}</h3><p>Version {version}</p><p>Organize and browse your photos locally, with no cloud. Faces, tags and private photos stay on your computer.</p>":
         "<h3>{app}</h3><p>Versione {version}</p><p>Organizza e sfoglia le tue foto in locale, senza cloud. Volti, etichette e foto private restano sul tuo computer.</p>",
     "Automatically check for updates": "Controlla automaticamente se ci sono aggiornamenti",
-    "Once a day, at startup, the app asks GitHub which version is the latest. No personal data is sent.":
-        "Una volta al giorno, all'avvio, l'app chiede a GitHub qual è l'ultima versione. Non viene inviato nessun dato personale.",
+    "At startup the app asks GitHub which version is the latest. No personal data is sent.":
+        "All'avvio l'app chiede a GitHub qual è l'ultima versione. Non viene inviato nessun dato personale.",
     "Checking for updates…": "Controllo degli aggiornamenti…",
     "Updates": "Aggiornamenti",
     "You already have the latest version ({version}).": "Hai già l'ultima versione ({version}).",
