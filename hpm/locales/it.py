@@ -39,6 +39,45 @@ TEXTS = {
     "Backup": "Backup",
     "If you change it, the window is reopened when you close the settings.":
         "Se la cambi, la finestra viene riaperta quando chiudi le impostazioni.",
+    "Undo the last organization…": "Annulla l'ultima organizzazione…",
+    "Undo the organization of {date}?": "Annullare l'organizzazione del {date}?",
+    "Put it back as it was": "Riporta com'era",
+    "Leave it as it is": "Lascia così",
+    "1 copy will be moved to the trash. The original stays where it is.":
+        "1 copia verrà spostata nel Cestino. L'originale resta dov'è.",
+    "{n} copies will be moved to the trash. The originals stay where they are.":
+        "{n} copie verranno spostate nel Cestino. Gli originali restano dove sono.",
+    "1 file will go back to where it was, with its previous name.": "1 file tornerà dov'era, con il nome di prima.",
+    "{n} files will go back to where they were, with their previous names.":
+        "{n} file torneranno dov'erano, con i nomi di prima.",
+    "The folders created are removed only if they are left empty.":
+        "Le cartelle create vengono tolte solo se restano vuote.",
+    "1 file will not be touched: you will find the reason in the report.":
+        "1 file non verrà toccato: troverai il motivo nel resoconto.",
+    "{n} files will not be touched: you will find the reasons in the report.":
+        "{n} file non verranno toccati: troverai i motivi nel resoconto.",
+    "1 duplicate moved to the trash doesn't come back by itself: if you want it, restore it from the trash.":
+        "1 doppione finito nel Cestino non torna da solo: se lo vuoi, ripristinalo dal Cestino.",
+    "{n} duplicates moved to the trash don't come back by themselves: if you want them, restore them from the trash.":
+        "{n} doppioni finiti nel Cestino non tornano da soli: se li vuoi, ripristinali dal Cestino.",
+    "Checking the files…": "Controllo dei file…",
+    "There is nothing left to undo.": "Non c'è più nulla da annullare.",
+    "No file can be put back. You will find the reasons in the report.":
+        "Nessun file può tornare dov'era. Trovi i motivi nel resoconto.",
+    "Putting the files back": "Ripristino dei file",
+    "Undone: 1 copy moved to the trash": "Annullato: 1 copia spostata nel Cestino",
+    "Undone: {n} copies moved to the trash": "Annullato: {n} copie spostate nel Cestino",
+    "Undone: 1 file put back": "Annullato: 1 file rimesso al suo posto",
+    "Undone: {n} files put back": "Annullato: {n} file rimessi al loro posto",
+    "1 not touched": "1 non toccato",
+    "{n} not touched": "{n} non toccati",
+    "Not touched:": "Non toccati:",
+    "its drive is not connected": "il suo disco non è collegato",
+    "modified after the organization": "modificato dopo l'organizzazione",
+    "the original is no longer there: the copy stays": "l'originale non c'è più: la copia resta",
+    "there is another file in its previous place": "nel posto di prima c'è un altro file",
+    "no longer there: moved or deleted": "non c'è più: spostato o eliminato",
+    "stays together with “{name}”": "resta insieme a “{name}”",
     "Turn off": "Disattiva",
     "Back up now": "Esegui ora",
     "Restore a backup…": "Ripristina un backup…",

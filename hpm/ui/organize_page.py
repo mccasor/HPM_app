@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QWidget)
 
 from ..i18n import tr, trn
-from ..core import duplicates, naming, organizer
+from ..core import duplicates, naming, organizer, undo_organize
+from ..core.media import format_date
 from .duplicates_dialog import DuplicatesDialog, human_size
 from .tags_ui import TagPhotosDialog, Tags
 from .tasks import Task
@@ -55,6 +56,27 @@ def confirm_text(opts: organizer.Options, summary: organizer.Summary, rejected: 
             trn(n, "1 duplicate not kept ({size}) will be left where it is.",
                 "{n} duplicates not kept ({size}) will be left where they are.", size=size))
     return text, "\n\n".join(details)
+
+
+def undo_text(rec: undo_organize.Record, check: undo_organize.Check) -> tuple[str, str]:
+    """Question and details to show before undoing an organization."""
+    n = check.files
+    if rec.copy:
+        details = [trn(n, "1 copy will be moved to the trash. The original stays where it is.",
+                       "{n} copies will be moved to the trash. The originals stay where they are.")]
+    else:
+        details = [trn(n, "1 file will go back to where it was, with its previous name.",
+                       "{n} files will go back to where they were, with their previous names.")]
+    details.append(tr("The folders created are removed only if they are left empty."))
+    if check.skipped:
+        details.append(trn(len(check.skipped), "1 file will not be touched: you will find the reason in the report.",
+                           "{n} files will not be touched: you will find the reasons in the report."))
+    if rec.trashed:
+        details.append(trn(rec.trashed, "1 duplicate moved to the trash doesn't come back by itself: if you want it, "
+                                        "restore it from the trash.",
+                           "{n} duplicates moved to the trash don't come back by themselves: if you want them, "
+                           "restore them from the trash."))
+    return tr("Undo the organization of {date}?", date=format_date(rec.date)), "\n\n".join(details)
 
 
 def disclosure(text: str, target: QWidget) -> QToolButton:
@@ -105,9 +127,11 @@ class OrganizePage(QWidget):
     status = Signal(str)
     organized = Signal(str, str)  # source and destination folders, when the work is done
 
-    def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, faces=None, parent=None):
+    def __init__(self, provider: ThumbnailProvider, settings: QSettings, tags: Tags, faces=None, parent=None,
+                 journal_path: str = ""):
         super().__init__(parent)
         self.provider = provider
+        self.journal_path = journal_path  # record of the last organization
         self.tags = tags
         self.faces = faces
         self.settings = settings
@@ -218,6 +242,8 @@ class OrganizePage(QWidget):
         self.cancel_btn = QPushButton(tr("Cancel"))
         self.cancel_btn.clicked.connect(self.cancel)
         self.cancel_btn.hide()
+        self.undo_btn = QPushButton(tr("Undo the last organization…"))
+        self.undo_btn.clicked.connect(self.undo_last)
         self.progress = ProgressBar()
         self.progress.hide()
         self.phase = QLabel()
@@ -232,6 +258,7 @@ class OrganizePage(QWidget):
         run_row.addWidget(self.cancel_btn)
         run_row.addWidget(self.progress, 3)
         run_row.addStretch(1)
+        run_row.addWidget(self.undo_btn)
 
         title = QLabel(tr("Organize the photos"))
         title.setObjectName("pageTitle")
@@ -283,6 +310,7 @@ class OrganizePage(QWidget):
         self._sync_enabled()
         self._update_preview()
         self._update_summary()
+        self._sync_undo()
 
     # ------------------------------------------------------------------
     def _load_settings(self):
@@ -399,6 +427,7 @@ class OrganizePage(QWidget):
         self.tag_btn.setEnabled(not on)
         self.cancel_btn.setVisible(on)
         self.progress.setVisible(on)
+        self._sync_undo(busy=on)
         if on:
             self.progress.setRange(0, 0)
 
@@ -527,7 +556,7 @@ class OrganizePage(QWidget):
 
         self._busy(True)
         self.task = Task(lambda task: organizer.execute(opts, assignments, rejected, task.report,
-                                                        task.is_cancelled))
+                                                        task.is_cancelled, self.journal_path))
         self.task.always_finish = True  # if interrupted, still shows what was done
         self.task.progress.connect(self._on_progress)
         self.task.finished.connect(lambda res: self._done(opts, res))
@@ -616,3 +645,83 @@ class OrganizePage(QWidget):
         self.phase.setText(summary + ".")
         self.status.emit(summary)
         self.organized.emit(opts.source, opts.destination)
+
+    # --- undoing the last organization -----------------------------------------
+    def _sync_undo(self, busy: bool = False):
+        self.undo_btn.setVisible(not busy and bool(self.journal_path) and os.path.exists(self.journal_path))
+
+    def undo_last(self):
+        rec = undo_organize.load(self.journal_path)
+        if rec is None:
+            self._nothing_to_undo()
+            return
+        self._busy(True)
+        self.phase.setText(tr("Checking the files…"))
+        self.task = Task(lambda task: undo_organize.check(rec, task.is_cancelled))
+        self.task.finished.connect(lambda check: self._undo_checked(rec, check))
+        self.task.failed.connect(self._failed)
+        self.task.cancelled_sig.connect(self._cancelled)
+        self.task.start()
+
+    def _nothing_to_undo(self):
+        undo_organize.discard(self.journal_path)
+        self._sync_undo()
+        self.phase.setText(tr("There is nothing left to undo."))
+
+    def _undo_checked(self, rec: undo_organize.Record, check: undo_organize.Check):
+        self._busy(False)
+        self.phase.setText("")
+        if not check.ready:
+            if check.skipped:
+                self._show_not_undone([], check.skipped)
+                QMessageBox.information(self.window(), "Home Photo Manager",
+                                        tr("No file can be put back. You will find the reasons in the report."))
+            if not check.retry:
+                self._nothing_to_undo()
+            return
+        text, details = undo_text(rec, check)
+        box = QMessageBox(QMessageBox.Icon.Question, tr("Do you confirm?"), text, parent=self.window())
+        box.setInformativeText(details)
+        # not “Cancel”: in Italian it would be the same word as “Undo”
+        go = box.addButton(tr("Put it back as it was"), QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(tr("Leave it as it is"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        self._busy(True)
+        self.task = Task(lambda task: undo_organize.undo(self.journal_path, rec, task.report, task.is_cancelled))
+        self.task.always_finish = True  # if interrupted, still shows what was put back
+        self.task.progress.connect(self._on_progress)
+        self.task.finished.connect(lambda res: self._undone(rec, res))
+        self.task.failed.connect(self._failed)
+        self.task.start()
+
+    def _undone(self, rec: undo_organize.Record, res: undo_organize.Undone):
+        self._busy(False)
+        # tags and faces follow the files, with the changes made after the organization
+        self.tags.move_tags(res.pairs)
+        if self.faces:
+            store = self.faces.store
+            # the original of a copy has faces of its own: those with more names given win
+            keep = {dst for dst, src in res.pairs
+                    if rec.copy and store.count_faces([src])[1] > store.count_faces([dst])[1]}
+            store.forget(keep)
+            store.move_keys([(dst, src) for dst, src in res.pairs if dst not in keep])
+            self.faces.changed.emit()
+        n = len(res.pairs)
+        summary = trn(n, "Undone: 1 copy moved to the trash", "Undone: {n} copies moved to the trash") if rec.copy \
+            else trn(n, "Undone: 1 file put back", "Undone: {n} files put back")
+        if res.skipped:
+            summary += ", " + trn(len(res.skipped), "1 not touched", "{n} not touched")
+        self._show_not_undone([] if rec.copy else
+                              [f"{os.path.basename(dst)}  →  {src}" for dst, src in res.pairs], res.skipped)
+        self.phase.setText(summary + ".")
+        self.status.emit(summary)
+        self.organized.emit(rec.destination, rec.source)
+
+    def _show_not_undone(self, lines: list[str], skipped: list[tuple[str, str]]):
+        if skipped:
+            lines = lines + ([""] if lines else []) + [tr("Not touched:")] + [f"  {p}: {why}" for p, why in skipped]
+        self.log.setPlainText("\n".join(lines))

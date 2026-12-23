@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 
 from . import __version__
 from .i18n import LANGUAGES, language, set_language, tr
-from .core import backup
+from .core import backup, undo_organize
 from .core.fsutil import inside
 from .core.media import format_date
 from .ui.backup_service import BackupService
@@ -161,7 +161,8 @@ class MainWindow(QMainWindow):
         self.faces = FaceService(data_dir, self.tags, self.settings, self)
         self.library = LibraryPage(cache_dir, self.settings, self.tags)
         self.library.faces = self.faces
-        self.organize = OrganizePage(self.library.provider, self.settings, self.tags, self.faces)
+        self.organize = OrganizePage(self.library.provider, self.settings, self.tags, self.faces,
+                                     journal_path=os.path.join(data_dir, undo_organize.FILE_NAME))
         self.people = PeoplePage(self.faces, self.library)
         self.duplicates = DuplicatesPage(self.library.provider, self.settings, self.tags, self.faces)
         self.duplicates.status.connect(self.statusBar().showMessage)

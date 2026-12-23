@@ -12,6 +12,7 @@ from . import duplicates, naming
 from .tags import tag_label
 from .fsutil import compare_key, inside, same_path, transfer, trash
 from .media import image_size, is_video, iter_media, media_date
+from .undo_organize import Journal
 
 Progress = Callable[..., None]  # (phase, done, total[, (work done, total work)])
 
@@ -328,8 +329,37 @@ def summarize(opts: Options, assignments: list[Assignment]) -> Summary:
     return Summary(len(assignments) - videos, videos, size, needed, free, [f for f in new if f != "."])
 
 
+def _place(src: str, dst: str, copy: bool, journal: Journal | None, shot: str, main: bool):
+    """Moves or copies a file to its new place, recording it so that it can be undone."""
+    if journal is None:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        transfer(src, dst, copy)
+        return
+    journal.make_folder(os.path.dirname(dst))
+    journal.before(src, dst, shot, main)
+    try:
+        transfer(src, dst, copy)
+    except BaseException:
+        journal.failed()
+        raise
+    journal.done()
+
+
 def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
-            progress: Progress | None = None, cancelled: Callable[[], bool] | None = None) -> Result:
+            progress: Progress | None = None, cancelled: Callable[[], bool] | None = None,
+            journal_path: str = "") -> Result:
+    """`journal_path`: where to record what is done, for `undo_organize`."""
+    if not journal_path:
+        return _execute(opts, assignments, rejected, progress, cancelled, None)
+    journal = Journal(journal_path, opts.source, opts.destination, opts.copy)
+    try:
+        return _execute(opts, assignments, rejected, progress, cancelled, journal)
+    finally:
+        journal.close()
+
+
+def _execute(opts: Options, assignments: list[Assignment], rejected: list[str], progress: Progress | None,
+             cancelled: Callable[[], bool] | None, journal: Journal | None) -> Result:
     res = Result()
     total = len(assignments) + (len(rejected) if opts.trash_rejected else 0)
     done = 0
@@ -340,10 +370,10 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
     for a, weight in zip(assignments, weights):
         if cancelled and cancelled():
             break
+        shot = os.path.splitext(a.target)[0]
         try:
             if not same_path(a.item.path, a.target):
-                os.makedirs(os.path.dirname(a.target), exist_ok=True)
-                transfer(a.item.path, a.target, opts.copy)
+                _place(a.item.path, a.target, opts.copy, journal, shot, True)
             res.done.append(a)
         except Exception as e:  # noqa: BLE001 - the error is shown to the user
             res.errors.append((a.item.path, str(e)))
@@ -352,7 +382,7 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 if same_path(src, dst):
                     continue
                 try:
-                    transfer(src, dst, opts.copy)
+                    _place(src, dst, opts.copy, journal, shot, False)
                 except Exception as e:  # noqa: BLE001
                     res.errors.append((src, str(e)))
         done += 1
@@ -369,6 +399,8 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
             try:
                 trash(p)
                 res.rejected.append(p)
+                if journal:
+                    journal.trashed()
             except Exception as e:  # noqa: BLE001
                 res.errors.append((p, str(e)))
             done += 1

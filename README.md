@@ -12,6 +12,7 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - Files can be moved or copied. No file is ever overwritten. Before starting, a summary shows how many photos and videos there are, their size, the folders to be created and whether there is enough free space.
 - Long tasks (here, in the Library, in People and in Duplicates) show the time left.
 - Duplicates are searched for: both identical files and similar photos (perceptual hash), also comparing them with those already in the destination. For each group you tick the ones to keep, even more than one. Those not kept stay where they are or go to the trash.
+- *Undo the last organization…* puts the files back where they were, with their previous names, even after closing HPM; tags and faces follow them. If the files had been copied, the copies go to the trash. Files modified or moved in the meantime, or whose previous place is taken, are left alone and listed in the report. The folders created are removed only if empty; duplicates sent to the trash don't come back by themselves.
 
 **Library**
 - **Folders**: browse folders and subfolders, with cover and count.
