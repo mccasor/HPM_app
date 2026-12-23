@@ -113,10 +113,11 @@ def make_dmg(version: str):
     dmg = os.path.join(ROOT, "dist", f"HomePhotoManager-{version}-{arch}.dmg")
     if os.path.exists(dmg):
         os.remove(dmg)
+    # ULMO = lzma compression: smaller than the usual UDZO, opens on macOS 10.15 or later
     # hdiutil sometimes fails with "Resource busy" (the system is still scanning the files): try again
     for wait in (5, 15, 30, None):
         try:
-            run("hdiutil", "create", "-volname", APP, "-srcfolder", stage, "-ov", "-format", "UDZO", dmg)
+            run("hdiutil", "create", "-volname", APP, "-srcfolder", stage, "-ov", "-format", "ULMO", dmg)
             break
         except subprocess.CalledProcessError:
             if wait is None:

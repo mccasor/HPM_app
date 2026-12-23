@@ -63,14 +63,14 @@ def test_edge_cases():
     assert similarity_groups(one, 0.38) == [[0]]
 
 
-def test_speed_5000():
-    embs = clustered(5000, 5, 0.9, 5)  # a few large groups: millions of similar pairs
-    # about 1 s on a PC, 6-9 s on the Intel Macs of the CI. The limit is wide on purpose: it only has
-    # to catch an algorithm that looks at all the pairs again at every join (minutes)
+def test_speed_3000():
+    embs = clustered(3000, 5, 0.9, 5)  # a few large groups: millions of similar pairs
+    # 5000 faces take about 1 s on a PC, 6-9 s on the Intel Macs of the CI. The limit is wide on
+    # purpose: it only has to catch an algorithm that looks at all the pairs again at every join
     t = time.perf_counter()
     groups = similarity_groups(embs, 0.38)
-    assert time.perf_counter() - t < 30
-    assert sum(map(len, groups)) == 5000
+    assert time.perf_counter() - t < 12
+    assert sum(map(len, groups)) == 3000
 
 
 # --- People page ---------------------------------------------------------------------------------

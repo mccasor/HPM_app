@@ -1,9 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller: on Windows it produces a single HomePhotoManager.exe, on macOS the app
 # "Home Photo Manager.app" (which tools/build.py packs into the .dmg).
+import os
 import sys
 
 from hpm import MIN_MACOS, __version__
+from hpm.core.faces import RECOGNIZER_FILE, RECOGNIZER_SMALL
+from hpm.core.onnx16 import shrink
 
 APP = "Home Photo Manager"
 EXCLUDES = [
@@ -16,32 +19,41 @@ EXCLUDES = [
     "PySide6.QtPositioning", "PySide6.QtQuick3D", "PySide6.QtHelp", "PySide6.QtSpatialAudio",
 ]
 
+# the face recognition model is bundled with 16-bit weights: half the size, same results
+os.makedirs("build", exist_ok=True)
+with open(f"models/{RECOGNIZER_FILE}", "rb") as src, open(f"build/{RECOGNIZER_SMALL}", "wb") as dst:
+    dst.write(shrink(src.read()))
+
 a = Analysis(
     ["main.py"],
     pathex=["."],
     datas=[("assets/icon.png", "assets"),
            ("models/face_detection_yunet_2023mar.onnx", "models"),
-           ("models/face_recognition_sface_2021dec.onnx", "models")],
+           (f"build/{RECOGNIZER_SMALL}", "models")],
     hiddenimports=["pillow_heif", "send2trash", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "cv2"],
     excludes=EXCLUDES,
     noarchive=False,
 )
 # the OpenCV video module (FFmpeg, ~30 MB) isn't needed: videos are handled by Qt
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
+# AVIF isn't among the formats of the app (and Pillow works without it)
+a.binaries = [b for b in a.binaries if "_avif" not in b[0]]
 
 # Parts of Qt that only come with plugins the app doesn't use (it uses QtCore/Gui/Widgets/Multimedia):
 # - imageformats/qpdf -> QtPdf
 # - platforminputcontexts (virtual keyboard) -> QtVirtualKeyboard, QtQuick, QtQml*, QtOpenGL
 # - tls, networkinformation, generic (TUIO touch): Qt networking, not used (updates use urllib)
-# QtNetwork stays: QtMultimedia depends on it.
+# - opengl32sw (software OpenGL) and qdirect2d: Windows only, the app doesn't use OpenGL
+# QtNetwork stays: QtMultimedia depends on it. The files are called QtPdf on macOS and Qt6Pdf on Windows.
 QT_UNUSED = (
     "QtPdf", "libqpdf", "QtQuick", "QtQml", "QtVirtualKeyboard", "QtOpenGL",
     "plugins/platforminputcontexts", "plugins/tls", "plugins/networkinformation", "plugins/generic",
+    "opengl32sw", "plugins/platforms/qdirect2d",
 )
 
 
 def _qt_used(entry):
-    dest = entry[0].replace("\\", "/")
+    dest = entry[0].replace("\\", "/").replace("/Qt6", "/Qt")
     return not (("PySide6/" in dest or dest.startswith("PySide6")) and any(x in dest for x in QT_UNUSED))
 
 

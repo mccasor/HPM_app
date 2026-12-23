@@ -24,6 +24,15 @@ def run(report_path: str, samples: list[str]) -> int:
     from .core import faces
     check("face models", lambda: faces.models_available() or (_ for _ in ()).throw(RuntimeError("missing")))
 
+    def embedding():  # the bundled model really computes
+        import numpy as np
+        crop = np.random.default_rng(1).integers(0, 255, (112, 112, 3), np.uint8)
+        norm = float(np.linalg.norm(faces.FaceEngine().recognizer.feature(crop)))
+        if not 0 < norm < float("inf"):
+            raise RuntimeError(f"wrong values: {norm}")
+        return f"norm {norm:.2f}"
+    check("face recognition", embedding)
+
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])

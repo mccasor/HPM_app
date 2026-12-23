@@ -6,18 +6,21 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass
 from typing import Iterable
 
 import numpy as np
 
+from . import onnx16
 from .fsutil import backup_db, inside, mark_keys_migrated, needs_key_migration, path_key, volume_present
 from .tags import clean_name
 
 EMB_DIM = 128
 DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
+RECOGNIZER_SMALL = "face_recognition_sface_2021dec_fp16.onnx"  # in the packaged app (see onnx16.py)
 
 # MEAN similarity (cosine) between the SFace embeddings of a person, tuned on a real library of
 # 5300 faces; the threshold recommended by OpenCV (0.363) is for comparing just two faces
@@ -41,7 +44,21 @@ def models_available(directory: str | None = None) -> bool:
         import cv2  # noqa: F401
     except Exception:
         return False
-    return all(os.path.exists(os.path.join(d, f)) for f in (DETECTOR_FILE, RECOGNIZER_FILE))
+    return os.path.exists(os.path.join(d, DETECTOR_FILE)) and any(
+        os.path.exists(os.path.join(d, f)) for f in (RECOGNIZER_FILE, RECOGNIZER_SMALL))
+
+
+def _load_recognizer(cv2, directory: str):
+    path = os.path.join(directory, RECOGNIZER_FILE)
+    if os.path.exists(path):
+        return cv2.FaceRecognizerSF.create(path, "")
+    with open(os.path.join(directory, RECOGNIZER_SMALL), "rb") as f:
+        model = onnx16.expand(f.read())
+    with tempfile.TemporaryDirectory(prefix="hpm-") as tmp:  # OpenCV 4.10 only loads it from a file
+        path = os.path.join(tmp, RECOGNIZER_FILE)
+        with open(path, "wb") as f:
+            f.write(model)
+        return cv2.FaceRecognizerSF.create(path, "")
 
 
 @dataclass
@@ -61,7 +78,7 @@ class FaceEngine:
         self.cv2 = cv2
         self.detector = cv2.FaceDetectorYN.create(os.path.join(d, DETECTOR_FILE), "", (320, 320),
                                                   score_threshold, 0.3, 5000)
-        self.recognizer = cv2.FaceRecognizerSF.create(os.path.join(d, RECOGNIZER_FILE), "")
+        self.recognizer = _load_recognizer(cv2, d)
 
     def analyze(self, path: str) -> list[Detection]:
         from PIL import Image
