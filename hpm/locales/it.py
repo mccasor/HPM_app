@@ -160,6 +160,8 @@ TEXTS = {
     "There is already an album called “{name}”.": "C'è già un album che si chiama «{name}».",
     "New album": "Nuovo album",
     "New album…": "Nuovo album…",
+    "BMP and GIF images are not made smaller: to do it, choose a format.":
+        "Le immagini BMP e GIF non vengono rimpicciolite: per farlo scegli un formato.",
     "Rename album": "Rinomina album",
     "No albums yet": "Ancora nessun album",
     "1 photo added to “{name}”": "1 foto aggiunta a «{name}»",
@@ -468,6 +470,7 @@ TEXTS = {
     "New name:": "Nuovo nome:",
     "Rename person": "Rinomina persona",
     "Rename tag": "Rinomina etichetta",
+    "Favorites can't be renamed.": "I Preferiti non si possono rinominare.",
     "Merge the tags?": "Unire le etichette?",
     "The tag “{existing}” already exists.\nDo you want to merge “{old}” into it?":
         "L'etichetta «{existing}» esiste già.\nVuoi unirle «{old}»?",
@@ -623,6 +626,9 @@ TEXTS = {
         "Esiste già una persona chiamata «{name}». Vuoi unire questi volti oppure creare una nuova persona con lo stesso nome?",
     "There are already {n} people called “{name}”. Do you want to merge these faces with one of them, or create a new person with the same name?":
         "Esistono già {n} persone chiamate «{name}». Vuoi unire questi volti a una di loro oppure creare una nuova persona con lo stesso nome?",
+    "“{name}” is already the name of a tag. Do you want to call this person “{label}”?":
+        "«{name}» è già il nome di un'etichetta. Vuoi chiamare questa persona «{label}»?",
+    "The photo can't be found: {file}": "La foto non si trova: {file}",
     "Merge with “{name}”": "Unisci a «{name}»",
     "  Create a new person “{name}”": "  Crea una nuova persona «{name}»",
     "Who is this?": "Chi è?",

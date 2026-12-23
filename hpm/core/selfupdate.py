@@ -3,12 +3,13 @@
 macOS:
 1. `stage`: mounts the .dmg read-only, copies the new app to a hidden folder next to the one in use
    (same drive, so the replacement is a rename) and unmounts the .dmg.
-2. `apply_on_exit`: starts a script that waits for the app to close, puts the new one in place of the
-   old one (putting the old one back if something goes wrong) and, if asked, opens it again.
+2. `apply_on_exit` only notes what to do; `apply_pending`, the last thing the app does, starts a script
+   that waits for the app to close, puts the new one in place of the old one (putting the old one back if
+   something goes wrong) and, if asked, opens it again.
 
 Windows (a single .exe):
 1. `stage`: copies the new .exe, hidden, next to the one in use.
-2. `apply_on_exit` only notes what to do; `apply_pending`, the last thing the app does, renames the
+2. `apply_on_exit` as above; `apply_pending` renames the
    .exe in use (Windows allows it, while it can't be overwritten) and puts the new one in its place.
    The old one is deleted by `cleanup` at the next start, when it is no longer in use.
 
@@ -30,7 +31,7 @@ _SCRIPT = """#!/bin/sh
 # Home Photo Manager update: waits for the app to close, replaces it, opens it again.
 pid="$1"; old="$2"; new="$3"; backup="$4"; relaunch="$5"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
-if mv "$old" "$backup"; then
+if [ -d "$new" ] && mv "$old" "$backup"; then
   if mv "$new" "$old"; then
     rm -rf "$backup"
   else
@@ -127,16 +128,19 @@ def _stage_exe(downloaded: str, exe: str) -> str:
     return staged
 
 
-_pending: tuple[str, str, bool] | None = None  # Windows: .exe in use, new one, open it again?
+_pending: tuple[str, str, bool] | None = None  # app in use, new one, open it again?
 
 
 def apply_pending() -> bool:
-    """Windows: installs the update prepared by `apply_on_exit`. To be called when the app has finished:
-    after this, modules not yet loaded can no longer be read from the replaced .exe."""
+    """Installs the update prepared by `apply_on_exit`. To be called when the app has finished: after this,
+    on Windows, modules not yet loaded can no longer be read from the replaced .exe."""
     global _pending
     if not _pending:
         return False
     (exe, staged, relaunch), _pending = _pending, None
+    if sys.platform != "win32":
+        _replace_after_exit(exe, staged, relaunch, os.getpid())
+        return True
     old = _exe_files(exe)[1]
     done = False
     if os.path.exists(staged):
@@ -170,6 +174,8 @@ def cleanup():
 
 def stage(dmg: str, bundle: str, version: str) -> str:
     """Copies the new app from the downloaded file next to `bundle`. Returns the path of the copy."""
+    global _pending
+    _pending = None  # one prepared before is about to be overwritten: halfway it must not be installed
     if sys.platform == "win32":
         return _stage_exe(dmg, bundle)
     mount = tempfile.mkdtemp(prefix="hpm-update-")
@@ -235,15 +241,14 @@ def stage(dmg: str, bundle: str, version: str) -> str:
             pass
 
 
-def apply_on_exit(
-    bundle: str, staged: str, relaunch: bool, pid: int | None = None
-) -> subprocess.Popen | None:
-    """macOS: starts the script that replaces `bundle` with `staged` when the process `pid` has ended.
-    Windows: `apply_pending` will do it."""
+def apply_on_exit(bundle: str, staged: str, relaunch: bool):
+    """When the app closes `apply_pending` will replace `bundle` with `staged`. Called again, the last one counts."""
     global _pending
-    if sys.platform == "win32":
-        _pending = (bundle, staged, relaunch)
-        return None
+    _pending = (bundle, staged, relaunch)
+
+
+def _replace_after_exit(bundle: str, staged: str, relaunch: bool, pid: int) -> subprocess.Popen:
+    """macOS: starts the script that replaces `bundle` with `staged` when the process `pid` has ended."""
     fd, script = tempfile.mkstemp(prefix="hpm-update-", suffix=".sh")
     with os.fdopen(fd, "w") as f:
         f.write(_SCRIPT)
@@ -252,7 +257,7 @@ def apply_on_exit(
         [
             "/bin/sh",
             script,
-            str(pid or os.getpid()),
+            str(pid),
             bundle,
             staged,
             backup,
@@ -268,8 +273,8 @@ def apply_on_exit(
 def discard(bundle: str):
     """Deletes a new version that was prepared and not installed."""
     global _pending
+    _pending = None
     if sys.platform == "win32":
-        _pending = None
         _remove(_exe_files(bundle)[0])
         return
     shutil.rmtree(staging_dir(bundle), ignore_errors=True)

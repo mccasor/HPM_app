@@ -312,23 +312,44 @@ def face_list(size: int = 120, checkable: bool = False) -> QListWidget:
     return lw
 
 
+@contextmanager
+def same_position(lw: QListWidget):
+    """The list is filled again without moving from where it was. Gives how many items come up to the last one
+    visible: at least these must be there at the end."""
+    pos, last = lw.verticalScrollBar().value(), 0
+    if pos:
+        cell = lw.gridSize()
+        view = lw.viewport()
+        last = (pos + view.height()) // cell.height() * max(1, view.width() // cell.width()) + 1
+    yield last
+    if pos:
+        lw.doItemsLayout()
+        lw.verticalScrollBar().setValue(pos)
+
+
 def open_photo_of_face(store: fc.FaceStore, face_ids: list[int], current: int, provider, tags, parent):
     from ..core.library import Entry
     from ..core.media import media_date
     from .viewer import Viewer
-    entries, idx = [], 0
-    seen = set()
+    entries: list[Entry] = []
+    row: dict[str, int] = {}  # a photo with more than one of these faces appears only once
     for fid in face_ids:
         f = store.face(fid)
-        if not f or f.key in seen or not os.path.exists(f.key):
+        if not f or f.key in row:
             continue
-        seen.add(f.key)
-        if fid == current:
-            idx = len(entries)
         path = real_path(f.key)  # the key doesn't have the real case and accents of the name
-        entries.append(Entry(path, media_date(path), os.path.getmtime(path)))
-    if entries:
-        run_modal(Viewer(entries, idx, provider, parent, tags=tags))
+        try:
+            entry = Entry(path, media_date(path), os.path.getmtime(path))
+        except OSError:
+            continue
+        row[f.key] = len(entries)
+        entries.append(entry)
+    face = store.face(current)
+    if face and face.key in row:
+        run_modal(Viewer(entries, row[face.key], provider, parent, tags=tags))
+    elif face:
+        QMessageBox.information(parent, tr("People"), tr("The photo can't be found: {file}",
+                                                         file=os.path.basename(face.key)))
 
 
 def undo_button(fn) -> QPushButton:
@@ -371,7 +392,7 @@ class ChoosePersonDialog(QDialog):
             b.clicked.connect(lambda _=False, pid=p.id: self._pick(pid))
             lay.addWidget(b)
         new_b = QPushButton(tr("  Create a new person “{name}”",
-                               name=store.next_label(name, service.reserved_names())))
+                               name=store.next_label(name, service.reserved_names(), of=renaming)))
         new_b.setObjectName("choice")
         new_b.clicked.connect(self._new)
         lay.addWidget(new_b)
@@ -407,6 +428,28 @@ def ask_and_assign(service: FaceService, face_ids: list[int], name: str, parent)
     else:
         service.assign(face_ids, dlg.choice)
     return True
+
+
+def rename_person(service: FaceService, pid: int, name: str, parent) -> int:
+    """Renames a person, asking what to do if the name is already used. Returns the person who has the faces now:
+    another one if the two have been merged."""
+    store = service.store
+    if any(p.id != pid for p in store.persons_named(name)):
+        dlg = ChoosePersonDialog(service, name, parent, renaming=pid)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return pid
+        if not dlg.create_new:
+            service.merge(pid, dlg.choice)
+            return dlg.choice
+    else:
+        label = store.next_label(name, service.reserved_names(), of=pid)
+        if label.casefold() != clean_name(name).casefold() and QMessageBox.question(
+                parent, tr("Name already in use"),
+                tr("“{name}” is already the name of a tag. Do you want to call this person “{label}”?",
+                   name=name, label=label)) != QMessageBox.StandardButton.Yes:
+            return pid
+    service.rename(pid, name)
+    return pid
 
 
 def name_completer(service: FaceService, parent) -> QCompleter:
@@ -547,11 +590,12 @@ class PersonDialog(QDialog):
         self.setWindowTitle(p.label)
         self.header.setText(p.label)
         self.sub.setText(f"{photo_count(p.photos)} · {face_count(p.faces)} · " + tr("tag “{name}”", name=p.label))
-        self.list.clear()
-        for f in self.service.store.faces_of(self.pid):
-            it = QListWidgetItem(face_icon(self.service.store, f.id, 110), "")
-            it.setData(Qt.ItemDataRole.UserRole, f.id)
-            self.list.addItem(it)
+        with same_position(self.list):
+            self.list.clear()
+            for f in self.service.store.faces_of(self.pid):
+                it = QListWidgetItem(face_icon(self.service.store, f.id, 110), "")
+                it.setData(Qt.ItemDataRole.UserRole, f.id)
+                self.list.addItem(it)
 
     def _selected(self) -> list[int]:
         ids = [i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()]
@@ -580,17 +624,9 @@ class PersonDialog(QDialog):
         name = clean_name(name)
         if not ok or not name or name == p.name:
             return
-        same = [q for q in self.service.store.persons_named(name) if q.id != self.pid]
-        if same:
-            dlg = ChoosePersonDialog(self.service, name, self, renaming=self.pid)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                return
-            if not dlg.create_new:
-                self.service.merge(self.pid, dlg.choice)
-                self._merged_from, self.pid = self.pid, dlg.choice
-                self.refresh()
-                return
-        self.service.rename(self.pid, name)
+        pid = rename_person(self.service, self.pid, name, self)
+        if pid != self.pid:
+            self._merged_from, self.pid = self.pid, pid
         self.refresh()
 
     def _merge(self):
@@ -853,19 +889,21 @@ class PeoplePage(QWidget):
         self.stats.setText(tr("Analyzed photos: {photos} · faces: {faces} · people: {people} · faces to "
                               "identify: {unknown}",
                               photos=scanned, faces=total, people=len(persons), unknown=unknown))
-        self.people.clear()
-        for p in persons:
-            it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{photo_count(p.photos)}")
-            it.setData(Qt.ItemDataRole.UserRole, p.id)
-            self.people.addItem(it)
+        with same_position(self.people):
+            self.people.clear()
+            for p in persons:
+                it = QListWidgetItem(face_icon(store, p.cover, 130), f"{p.label}\n{photo_count(p.photos)}")
+                it.setData(Qt.ItemDataRole.UserRole, p.id)
+                self.people.addItem(it)
         # groups are computed again only if the faces to identify (or the threshold) have changed
         key = (id(store), self.service.threshold, store.unknown_signature())
         if key != self._groups_key:
             self._groups_key = key
             self._groups = store.unknown_groups(self.service.threshold)
-            self.unknown.clear()
-            self._fill_pos = 0
-            self._fill_unknown()
+            with same_position(self.unknown) as seen:
+                self.unknown.clear()
+                self._fill_pos = 0
+                self._fill_unknown(seen + FILL_BATCH)
         self.clear_btn.setEnabled(bool(scanned or total or persons) or self.service.is_busy())
         self.tab_btns[0].setText(tr("People ({n})", n=len(persons)))
         self.tab_btns[1].setText(tr("To identify ({n})", n=len(self._groups)))
@@ -883,10 +921,10 @@ class PeoplePage(QWidget):
         self.refresh()
         self.status.emit(tr("Undone: {action}", action=text) if text else tr("There is no longer any action to undo"))
 
-    def _fill_unknown(self):
+    def _fill_unknown(self, count: int = FILL_BATCH):
         """Adds the groups to the list in blocks: all reachable, without blocking the interface."""
         store = self.service.store
-        end = min(len(self._groups), self._fill_pos + FILL_BATCH)
+        end = min(len(self._groups), self._fill_pos + count)
         for i in range(self._fill_pos, end):
             g = self._groups[i]
             it = QListWidgetItem(face_icon(store, g[0], 130), face_count(len(g)))

@@ -416,6 +416,23 @@ class MediaGrid(QListView):
         self.scrollToTop()
         QTimer.singleShot(0, self.scrollToTop)  # after the new layout
 
+    def update_items(self, items):
+        """The same view with something changed: it stays where it was, and so does the selection of the photos
+        that are still there."""
+        items = list(items)
+        if items == self.model_.items:
+            self.viewport().update()  # thumbnails that failed may be tried again
+            return
+        bar = self.verticalScrollBar()
+        pos = bar.value()
+        left = {it.path for it in items}
+        if [it for it in self.model_.items if it.path in left] == items:
+            self.model_.remove_paths({it.path for it in self.model_.items if it.path not in left})
+        else:
+            self.model_.set_items(items)
+        self.doItemsLayout()
+        bar.setValue(pos)
+
     def set_target_size(self, px: int):
         self.target_size = px
         self._relayout()

@@ -97,7 +97,7 @@ def rotate(path: str, clockwise: bool = True):
     """Rotates the photo by 90°. Raises RotateError if the format can't be rotated. A photo dated only by
     its file date keeps it (one second later: the thumbnails notice the change)."""
     try:
-        before = media_date(path)
+        before, modified = media_date(path), os.stat(path).st_mtime
     except (OSError, ValueError, OverflowError):
         before = None
     _rotate(path, clockwise)
@@ -106,6 +106,8 @@ def rotate(path: str, clockwise: bool = True):
     try:
         if media_date(path) != before:
             os.utime(path, (before.timestamp() + 1,) * 2)
+        if os.stat(path).st_mtime == modified:  # the clock of the files has steps of some milliseconds
+            os.utime(path, (modified + 1,) * 2)
     except (OSError, ValueError, OverflowError):
         pass
 

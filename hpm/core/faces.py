@@ -382,12 +382,12 @@ class FaceStore:
         name = clean_name(name).casefold()
         return [p for p in self.persons() if p.name.casefold() == name]
 
-    def next_label(self, name: str, reserved: Iterable[str] = ()) -> str:
+    def next_label(self, name: str, reserved: Iterable[str] = (), of: int | None = None) -> str:
         """`name` if free, otherwise name_1, name_2, ... (the first free number). `reserved` are names
-        already used by ordinary tags: a person never takes the name of a tag."""
+        already used by ordinary tags: a person never takes the name of a tag. `of`: the person being renamed."""
         name = clean_name(name)
         with self._lock:
-            taken = {r[0].casefold() for r in self._db.execute("SELECT label FROM persons")}
+            taken = {label.casefold() for pid, label in self._db.execute("SELECT id, label FROM persons") if pid != of}
         taken |= {r.casefold() for r in reserved}
         if name.casefold() not in taken:
             return name
@@ -416,8 +416,7 @@ class FaceStore:
             old = self.person(pid)
             if old is None:  # already deleted (e.g. from another window): nothing to do
                 return "", ""
-            label = old.label if old.label.casefold() == new_name.casefold() else \
-                self.next_label(new_name, reserved)
+            label = self.next_label(new_name, reserved, of=pid)
             self._db.execute("UPDATE persons SET name = ?, label = ? WHERE id = ?", (new_name, label, pid))
             self._db.commit()
             return old.label, label

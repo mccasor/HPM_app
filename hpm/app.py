@@ -220,6 +220,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.backup_notice)
         self.statusBar().addPermanentWidget(self.version_label)
         self.update_task: Task | None = None
+        self._language_after_restore = ""
         self.install_task: Task | None = None  # download and preparation of an update
         self.restore_task: Task | None = None
         self._build_menus()
@@ -351,8 +352,15 @@ class MainWindow(QMainWindow):
         lang, restore = dlg.language, dlg.restore
         dlg.deleteLater()
         if restore:
-            self.choose_restore()
+            self._language_after_restore = lang  # chosen in the same window: it isn't lost if nothing is restored
+            if not self.choose_restore():
+                self._keep_chosen_language()
         elif lang != language():
+            self.change_language(lang)
+
+    def _keep_chosen_language(self):
+        lang, self._language_after_restore = self._language_after_restore, ""
+        if lang and lang != language():
             self.change_language(lang)
 
     # --- backup --------------------------------------------------------------
@@ -360,22 +368,22 @@ class MainWindow(QMainWindow):
         self.backup_notice.setVisible(bool(self.backups.error))
         self.backup_notice.setToolTip(self.backups.error)
 
-    def choose_restore(self):
-        """Asks which backup to restore, where its photos are now and for confirmation."""
+    def choose_restore(self) -> bool:
+        """Asks which backup to restore, where its photos are now and for confirmation. True if it has started."""
         path, _ = QFileDialog.getOpenFileName(self, tr("Choose the backup to restore"), self.backups.folder,
                                               tr("HPM backups") + f" (*{backup.SUFFIX})")
         if not path:
-            return
+            return False
         try:
             info = backup.read_info(path)
         except backup.BackupError as e:
             QMessageBox.warning(self, tr("Restore a backup"), str(e))
-            return
+            return False
         root = info.library_root
         if root and not os.path.isdir(root):
             root = self._ask_library(root)
             if not root:
-                return
+                return False
         box = QMessageBox(QMessageBox.Icon.Warning, tr("Restore a backup"),
                           tr("Restore the backup of {date}?", date=format_date(info.created)), parent=self)
         box.setInformativeText(tr(
@@ -388,8 +396,10 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(cancel)
         box.setEscapeButton(cancel)
         box.exec()
-        if box.clickedButton() is ok:
-            self.restore_backup(info, root)
+        if box.clickedButton() is not ok:
+            return False
+        self.restore_backup(info, root)
+        return True
 
     def _ask_library(self, root: str) -> str:
         """The library of the backup isn't there: moved, on another computer or on a disconnected drive."""
@@ -422,6 +432,7 @@ class MainWindow(QMainWindow):
             dlg.close()
             QMessageBox.critical(self, tr("Restore a backup"),
                                  tr("The backup was not restored: nothing has changed.\n\n{error}", error=msg))
+            self._keep_chosen_language()
 
         def ready(settings):
             dlg.close()
@@ -462,7 +473,7 @@ class MainWindow(QMainWindow):
         self.update_task.failed.connect(lambda msg: self._on_update_failed(msg, manual))
         if manual:
             self.statusBar().showMessage(tr("Checking for updates…"))
-        self.update_task.start()
+        self.update_task.start(detached=True)
 
     def _on_update_info(self, rel, manual: bool):
         from .core import selfupdate, updates
@@ -568,16 +579,12 @@ class MainWindow(QMainWindow):
             box.setDefaultButton(now)
             box.exec()
             restart = box.clickedButton() is now
-            try:
-                selfupdate.apply_on_exit(bundle, staged, relaunch=restart)
-            except OSError as e:
-                selfupdate.discard(bundle)
-                on_failed(str(e))
+            selfupdate.apply_on_exit(bundle, staged, relaunch=restart)
+            if restart and self.close():
                 return
-            if restart:
-                self.close()
-            else:
-                self.statusBar().showMessage(tr("Version {version} will be installed on exit", version=rel.version))
+            # a task is running and the user wants it to go on: later the app must not open again by itself
+            selfupdate.apply_on_exit(bundle, staged, relaunch=False)
+            self.statusBar().showMessage(tr("Version {version} will be installed on exit", version=rel.version))
 
         self.install_task = Task(work)
         self.install_task.progress.connect(on_progress)
@@ -659,8 +666,10 @@ class MainWindow(QMainWindow):
                 return
         # stop everything and wait for the threads to finish before closing the databases
         tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task,
-                              self.update_task, self.install_task, self.backups.task, self.restore_task,
+                              self.install_task, self.backups.task, self.restore_task,
                               self.library.exporter.task) if t]
+        if self.update_task:  # not waited for: the site may be slow to answer
+            self.update_task.blockSignals(True)
         for t in tasks:
             t.blockSignals(True)   # no summaries or dialogs from an interrupted task
             t.cancel()

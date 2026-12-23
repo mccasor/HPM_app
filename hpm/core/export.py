@@ -271,12 +271,14 @@ def _new_target(path: str) -> str:
     return free_path(folder, lambda n: name if n is None else f"{stem}_{n}{ext}")
 
 
-def export(paths: list[str], target: str, opts: Options, new_folder: bool = False,
+def export(paths: list[str], target: str, opts: Options, new_folder: bool = False, zipped: bool | None = None,
            progress: Callable[..., None] | None = None, cancelled: Callable[[], bool] | None = None) -> Result:
-    """Exports to `target`: a .zip file if it ends in .zip, otherwise a folder. Nothing is ever overwritten.
+    """Exports to `target`: a .zip file if `zipped` (by default, if it ends in .zip), otherwise a folder. Nothing
+    is ever overwritten.
     `new_folder`: if the folder already exists another one is created. If cancelled, the copies already made
     stay in the folder, while an incomplete .zip is deleted."""
-    zipped = ext_of(target) == ".zip"
+    if zipped is None:
+        zipped = ext_of(target) == ".zip" and not new_folder
     parent = os.path.dirname(target) if zipped or new_folder else target
     if not os.path.isdir(parent):
         raise ExportError(tr("The folder can't be reached: {folder}", folder=parent))

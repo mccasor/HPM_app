@@ -69,6 +69,7 @@ class _Loader(QObject):
     def __init__(self):
         super().__init__()
         self.wanted: set[str] = set()    # photos still useful (current and nearby)
+        self.versions: dict[str, int] = {}  # photos modified while the viewer is open
         self.pending: set[str] = set()   # already queued: they are not decoded twice
 
 
@@ -76,6 +77,7 @@ class _LoadJob(QRunnable):
     def __init__(self, path: str, relay: _Loader, max_side: int, full: bool = False):
         super().__init__()
         self.path, self.relay, self.max_side, self.full = path, relay, max_side, full
+        self.version = relay.versions.get(path, 0)
 
     def run(self):
         if self.path not in self.relay.wanted:   # scrolling fast: this photo is no longer needed
@@ -85,6 +87,8 @@ class _LoadJob(QRunnable):
             img = load_full_image(self.path, self.max_side)
         except Exception:
             img = QImage()
+        if self.version != self.relay.versions.get(self.path, 0):
+            return  # rotated in the meantime: another job is loading it as it is now
         if not self.full:
             self.relay.pending.discard(self.path)
         self.relay.loaded.emit(self.path, img, self.full)
@@ -235,9 +239,9 @@ class VideoPanel(QWidget):
         from PySide6.QtMultimedia import QMediaPlayer
         self.play_btn.setText("⏸" if state == QMediaPlayer.PlaybackState.PlayingState else "▶")
 
-    def play(self, path: str):
+    def play(self, path: str, paused: bool = False):
         self.player.setSource(QUrl.fromLocalFile(path))
-        self.player.play()
+        self.player.pause() if paused else self.player.play()
 
     def toggle(self):
         from PySide6.QtMultimedia import QMediaPlayer
@@ -443,7 +447,16 @@ class Viewer(QDialog):
         Viewer.drawer_open = is_open
 
     def _toggle_full(self):
-        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+        if self.slideshow:
+            self._leave_slideshow()
+        else:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def _leave_slideshow(self):
+        if self._only_slides:
+            self.reject()
+        else:
+            self.stop_slideshow()
 
     def _space(self):
         if self.slideshow:
@@ -478,9 +491,8 @@ class Viewer(QDialog):
             if self.video:
                 self.stack.setCurrentWidget(self.video)
                 self.video.bar.setVisible(not self.slideshow)
-                self._paused = False
                 self._slide_shown(True)
-                self.video.play(e.path)
+                self.video.play(e.path, paused=self.slideshow and self._paused)
                 return
             self.stack.setCurrentWidget(self.canvas)
             self.canvas.set_image(QImage(), tr("Video playback not available: use “Open with…”"))
@@ -523,6 +535,7 @@ class Viewer(QDialog):
         self.entries[self.index] = new
         self._cache.pop(e.path, None)
         self._detail = None
+        self.relay.versions[e.path] = self.relay.versions.get(e.path, 0) + 1
         self.relay.pending.discard(e.path)
         if self.provider is not None:
             self.provider.invalidate(e.path)
@@ -548,7 +561,16 @@ class Viewer(QDialog):
         if self.tags is None or not self.entries:
             return
         from .tags_ui import TagDialog
+        held = self.slideshow and not self._paused
+        if held:  # the slideshow waits
+            self._pause_slideshow()
+        if self.slideshow:
+            self.unsetCursor()
         run_modal(TagDialog(self.tags, [self.current.path], self))
+        if self.slideshow:
+            self.setCursor(Qt.CursorShape.BlankCursor)
+            if held:
+                self._pause_slideshow()
 
     def _want_detail(self):
         e = self.current if self.entries else None
@@ -581,10 +603,7 @@ class Viewer(QDialog):
     def keyPressEvent(self, e):
         # as on macOS: Esc in full screen only leaves full screen
         if e.key() == Qt.Key.Key_Escape and self.slideshow:
-            if self._only_slides:
-                self.reject()
-            else:
-                self.stop_slideshow()
+            self._leave_slideshow()
             e.accept()
             return
         if e.key() == Qt.Key.Key_Escape and self.isFullScreen():

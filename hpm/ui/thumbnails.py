@@ -21,7 +21,7 @@ def _pixmap_bytes(pm: QPixmap) -> int:
 
 
 class _Relay(QObject):
-    done = Signal(str, str)  # original path, thumbnail path ("" if it failed)
+    done = Signal(str, str, float)  # original path, thumbnail path ("" if it failed), date of the file
 
 
 class _Worker(QRunnable):
@@ -37,7 +37,7 @@ class _Worker(QRunnable):
                     return
                 path, mtime = self.p._stack.pop()
             out = thumbs.make_thumbnail(path, self.p.cache_dir, mtime)
-            self.p._relay.done.emit(path, out or "")
+            self.p._relay.done.emit(path, out or "", mtime)
 
 
 class ThumbnailProvider(QObject):
@@ -52,7 +52,7 @@ class ThumbnailProvider(QObject):
         # failed thumbnails, with the modification date the file had then: if the file changes
         # (e.g. it was still being copied) it is tried again
         self._failed: dict[str, float | None] = {}
-        self._queued: set[str] = set()
+        self._queued: dict[str, float] = {}  # with the modification date of the file
         self._stack: list[tuple[str, float]] = []
         self._lock = threading.Lock()
         self._workers = 0
@@ -87,7 +87,7 @@ class ThumbnailProvider(QObject):
             if not pm.isNull():
                 self._remember(path, pm)
                 return pm
-        self._queued.add(path)
+        self._queued[path] = mtime
         if is_video(path):
             self._video.enqueue(path, cached)
         else:
@@ -98,6 +98,11 @@ class ThumbnailProvider(QObject):
         """The file has changed (e.g. rotated): the thumbnail must be made again."""
         self._forget(path)
         self._failed.pop(path, None)
+        # the one that may be in progress shows the file as it was
+        with self._lock:
+            self._stack = [job for job in self._stack if job[0] != path]
+        if not is_video(path):
+            self._queued.pop(path, None)
 
     def discard(self, path: str, mtime: float):
         """The file must leave no traces (e.g. made private): its thumbnail is removed from memory and
@@ -120,7 +125,7 @@ class ThumbnailProvider(QObject):
             self._stack.append((path, mtime))
             if len(self._stack) > _MAX_PENDING:  # the oldest ones are no longer on screen
                 for old, _ in self._stack[: len(self._stack) - _MAX_PENDING]:
-                    self._queued.discard(old)
+                    self._queued.pop(old, None)
                 del self._stack[: len(self._stack) - _MAX_PENDING]
             spawn = self._workers < self._pool.maxThreadCount()
             if spawn:
@@ -151,8 +156,10 @@ class ThumbnailProvider(QObject):
     def memory_bytes(self) -> int:
         return self._mem_bytes
 
-    def _on_done(self, path: str, out: str):
-        self._queued.discard(path)
+    def _on_done(self, path: str, out: str, mtime: float | None = None):
+        if mtime is not None and self._queued.get(path) != mtime:
+            return  # the file has changed in the meantime: this thumbnail shows it as it was
+        self._queued.pop(path, None)
         pm = QPixmap(out) if out else QPixmap()
         if pm.isNull():
             try:
@@ -166,7 +173,7 @@ class ThumbnailProvider(QObject):
     def clear_pending(self):
         with self._lock:
             for p, _ in self._stack:
-                self._queued.discard(p)
+                self._queued.pop(p, None)
             self._stack.clear()
 
 

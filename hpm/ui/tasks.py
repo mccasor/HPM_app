@@ -71,7 +71,9 @@ class Task(QObject):
         text = self._eta.text(this_step)
         return f" · {text}" if text else ""
 
-    def start(self):
+    def start(self, detached: bool = False):
+        """`detached`: the app can close without waiting for the end of the work (e.g. a request to a slow
+        site)."""
         task = self
 
         class _Runner(QRunnable):
@@ -82,6 +84,9 @@ class Task(QObject):
                     task._done.set()
 
         self._started = True
+        if detached:
+            threading.Thread(target=lambda: _Runner.run(None), daemon=True).start()
+            return self
         self._runner = _Runner()
         self._runner.setAutoDelete(False)
         QThreadPool.globalInstance().start(self._runner)

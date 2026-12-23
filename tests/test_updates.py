@@ -160,7 +160,7 @@ def test_stage_and_replace_after_exit(tmp_path):
     )  # same drive: renaming is enough
     assert (bundle / "Contents" / "MacOS" / "marker").read_text() == "old"
     running = subprocess.Popen(["sleep", "1"])  # the app “in use”
-    helper = selfupdate.apply_on_exit(
+    helper = selfupdate._replace_after_exit(
         str(bundle), staged, relaunch=False, pid=running.pid
     )
     time.sleep(0.3)

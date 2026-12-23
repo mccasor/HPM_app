@@ -202,6 +202,7 @@ class LibraryPage(QWidget):
         self.folder = ""
         self.unreachable = ""  # folder that couldn't be opened (e.g. disconnected drive): “Refresh” tries again
         self.changes: tuple[list[str], list[str]] = ([], [])  # files new and missing since the last opening
+        self._shown_root = ""  # library whose photos are in the views
         self._removing = False  # photos are being removed from the grids: the counts are updated at the end
         self._stale = False    # something changed while the library was being read: it must be read again
         self._quiet = False    # the next read doesn't report changed files (HPM moved them)
@@ -308,7 +309,7 @@ class LibraryPage(QWidget):
         self.tag_list.setObjectName("tagList")
         self.tag_list.setIconSize(QSize(16, 16))
         self.tag_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.tag_list.itemSelectionChanged.connect(self._on_tag_selection)
+        self.tag_list.itemSelectionChanged.connect(lambda: self._on_tag_selection())
         self.tag_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tag_list.customContextMenuRequested.connect(self._tag_list_menu)
         tag_hint = QLabel(tr("Ctrl/⌘ + click to see the photos with several tags together.\nTo tag: select the "
@@ -556,6 +557,7 @@ class LibraryPage(QWidget):
                 (self.stack.currentIndex() == 4 and self.current_album() is None) or \
                 (self.stack.currentIndex() == 3 and not self._selected_tags() and not self.tag_grid.model_.items):
             self.view_count.setText("")
+            self._update_trash()
             return
         items = self.current_grid().model_.items
         folders = sum(1 for it in items if isinstance(it, FolderItem))
@@ -873,7 +875,11 @@ class LibraryPage(QWidget):
         pos = bar.value() if keep_folder == self.folder else 0
         self.open_folder(keep_folder)
         bar.setValue(pos)
-        self.all_grid.set_items(self.public)
+        if self._shown_root == self.root:
+            self.all_grid.update_items(self.public)
+        else:
+            self.all_grid.set_items(self.public)
+        self._shown_root = self.root
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._fill_tags()
@@ -926,7 +932,7 @@ class LibraryPage(QWidget):
                 kept.parent().setExpanded(True)
             self.tree.setCurrentItem(kept)
             self.tree.blockSignals(False)
-            self._on_tree(kept, None)   # reload only if the content has changed (e.g. photo moved to private)
+            self._on_tree(kept, None, keep_view=True)
             return
         self.tree.blockSignals(False)
         if first:
@@ -944,7 +950,7 @@ class LibraryPage(QWidget):
                     return yi.child(j)
         return None
 
-    def _on_tree(self, item, _prev):
+    def _on_tree(self, item, _prev, keep_view: bool = False):
         if not item:
             return
         year, month = item.data(0, Qt.ItemDataRole.UserRole)
@@ -953,7 +959,9 @@ class LibraryPage(QWidget):
             items = [e for m in months.values() for e in m]
         else:
             items = months.get(month, [])
-        if [x.path for x in self.date_grid.model_.entries()] != [x.path for x in items]:
+        if keep_view:
+            self.date_grid.update_items(items)
+        elif self.date_grid.model_.items != items:
             self.date_grid.set_items(items)
 
     # --- Tags ------------------------------------------------------------
@@ -982,12 +990,12 @@ class LibraryPage(QWidget):
             it.setSelected(name in selected)
         none_item.setSelected("" in selected)
         self.tag_list.blockSignals(False)
-        self._on_tag_selection()
+        self._on_tag_selection(keep_view=bool(selected) and selected == set(self._selected_tags()))
 
     def _selected_tags(self) -> list[str]:
         return [i.data(Qt.ItemDataRole.UserRole) for i in self.tag_list.selectedItems()]
 
-    def _on_tag_selection(self):
+    def _on_tag_selection(self, keep_view: bool = False):
         names = self._selected_tags()
         if not names:
             self.tag_header.setText(tr("Choose a tag on the left"))
@@ -1001,8 +1009,9 @@ class LibraryPage(QWidget):
             keys = self.tags.paths_with(names)
             items = [e for e in self.public if self.tags.key(e.path) in keys]
             self.tag_header.setText(f"{' + '.join(map(tag_label, names))} · {photo_count(len(items))}")
-        old = [e.path for e in self.tag_grid.model_.entries()]
-        if old != [e.path for e in items]:
+        if keep_view:
+            self.tag_grid.update_items(items)
+        elif self.tag_grid.model_.items != items:
             self.tag_grid.set_items(items)
 
     def _tag_list_menu(self, pos):
@@ -1013,7 +1022,7 @@ class LibraryPage(QWidget):
             self.tag_list.clearSelection()
             it.setSelected(True)
         menu = QMenu(self)
-        menu.addAction(tr("Rename…"), self._rename_tag)
+        menu.addAction(tr("Rename…"), self._rename_tag).setEnabled(it.data(Qt.ItemDataRole.UserRole) != FAVORITE)
         menu.addAction(tr("Delete…"), self._delete_tag)
         menu.exec(self.tag_list.viewport().mapToGlobal(pos))
 
@@ -1032,6 +1041,9 @@ class LibraryPage(QWidget):
         old = self._one_selected_tag()
         if not old:
             return
+        if old == FAVORITE:
+            QMessageBox.information(self, tr("Tags"), tr("Favorites can't be renamed."))
+            return
         person = self._person_of_tag(old)
         title = tr("Rename person") if person else tr("Rename tag")
         new, ok = QInputDialog.getText(self, title, tr("New name:"), text=tag_label(old))
@@ -1040,7 +1052,8 @@ class LibraryPage(QWidget):
             return
         if person:
             # it's the tag of a person: rename the person, which updates the tag
-            self.faces.rename(person.id, new)
+            from .people_page import rename_person
+            rename_person(self.faces, person.id, new, self)
             return
         existing = next((n for n in self.tags.all_names() if n.casefold() == new.casefold()), None)
         if existing and existing.casefold() != old.casefold():

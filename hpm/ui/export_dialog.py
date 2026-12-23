@@ -130,6 +130,8 @@ class ExportDialog(QDialog):
             notes.append(tr("Not every device opens HEIC files: to share the photos, JPEG is safer."))
         if fmt != export.ORIGINAL:
             notes.append(tr("Videos and animated images are not converted."))
+        elif self.size.currentData():
+            notes.append(tr("BMP and GIF images are not made smaller: to do it, choose a format."))
         self.note.setText(" ".join(notes))
         self.warning.setVisible(self.gps.isChecked() and self.videos > 0)
         self.go.setEnabled(bool(self.folder.text()) and (not self.album or bool(safe_name(self.name.text()))))
@@ -142,7 +144,13 @@ class ExportDialog(QDialog):
     def target(self) -> str:
         if not self.album:
             return self.folder.text()
-        return os.path.join(self.folder.text(), safe_name(self.name.text()) + (".zip" if self.as_zip.isChecked() else ""))
+        name = safe_name(self.name.text())
+        if self.zipped() and not name.lower().endswith(".zip"):
+            name += ".zip"
+        return os.path.join(self.folder.text(), name)
+
+    def zipped(self) -> bool:
+        return bool(self.album) and self.as_zip.isChecked()
 
     def _accept(self):
         if not os.path.isdir(self.folder.text()):
@@ -178,9 +186,10 @@ class Exporter(QObject):
         videos = sum(e.is_video for e in entries)
         dlg = ExportDialog(self.settings, len(entries) - videos, videos, album, self.page.window())
         if run_modal(dlg) == QDialog.DialogCode.Accepted:
-            self.run([e.path for e in entries], dlg.target(), dlg.options(), bool(album))
+            self.run([e.path for e in entries], dlg.target(), dlg.options(), bool(album), dlg.zipped())
 
-    def run(self, paths: list[str], target: str, opts: export.Options, album: bool = False):
+    def run(self, paths: list[str], target: str, opts: export.Options, album: bool = False,
+            zipped: bool = False):
         title = tr("Export")
         dlg = QProgressDialog(tr("Preparing the export…"), tr("Cancel"), 0, len(paths), self.page.window())
         dlg.setWindowTitle(title)
@@ -189,7 +198,8 @@ class Exporter(QObject):
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
-        task = Task(lambda task: export.export(paths, target, opts, new_folder=album, progress=task.report,
+        task = Task(lambda task: export.export(paths, target, opts, new_folder=album and not zipped,
+                                               zipped=zipped, progress=task.report,
                                                cancelled=task.is_cancelled))
         task.always_finish = True  # if interrupted, still tells what was exported
 
