@@ -20,6 +20,22 @@ def run(report_path: str, samples: list[str]) -> int:
     from PIL import Image
     from .core import media  # registers HEIC
     check("heic registered", lambda: ".heic" in Image.registered_extensions())
+
+    def formats():  # the bundled libraries can write every export format
+        import os
+        import tempfile
+        from .core import export
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "a.png")
+            Image.new("RGB", (64, 48), (200, 30, 30)).save(src)
+            for name, (_, exts) in export.FORMATS.items():
+                dst = os.path.join(d, "out" + exts[0])
+                export.export_file(src, dst, export.Options(name, max_side=32))
+                with Image.open(dst) as img:
+                    if img.size != (32, 24):
+                        raise RuntimeError(f"{name}: {img.size}")
+        return ", ".join(export.FORMATS)
+    check("export formats", formats)
     check("send2trash", lambda: __import__("send2trash").__name__)
     from .core import faces
     check("face models", lambda: faces.models_available() or (_ for _ in ()).throw(RuntimeError("missing")))

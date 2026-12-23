@@ -4,6 +4,11 @@ A desktop app to organize and browse your photos locally, in the style of Google
 
 ## Features
 
+**Home**
+- The page shown at startup: the photos taken **on this day** in the past years, divided by year, those of the days **around** it and some of your **Favorites**, different every day. Private photos are not shown. If there is nothing on this day, the closest days are shown.
+- *Slideshow* shows the photos full screen, one every five seconds; videos play to the end. Space pauses it, the arrows move, Esc closes. It is also in the viewer (`S`).
+- In *File → Settings → General* you can choose to start from the Library instead.
+
 **Organize**
 - Choose the folder to take the photos from (with or without subfolders) and the destination folder.
 - The shooting date is taken, in this order, from: EXIF (JPEG/HEIC/PNG), video metadata (`com.apple.quicktime.creationdate`, then `mvhd`), the date in the file name (`IMG_20230512_…`, `IMG-20230512-WA…`) and finally the file date.
@@ -20,6 +25,8 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - **By date**: a tree of years → months.
 - **Tags**: list of tags with their count. Ctrl/⌘ + click shows the photos that have all of them; there is also an "Untagged" entry. Tags can be renamed (if the name already exists they are merged) and deleted.
 - To **tag**, select one or more photos and press `T`, or right-click. It works from the viewer too. The field completes itself with the existing tags. Tags are saved in the app data and follow the files when HPM moves, copies or renames them. If you move files by hand, they are found again the next time the library is opened.
+- **Albums**: collections of photos with a name and an order. The files stay where they are, and the albums follow them when they are moved, like tags. Select some photos and choose *Album…*; inside an album, drag them to change the order. *Export album…* creates a new folder or a `.zip` file, numbering the files to keep the order.
+- **Export…** creates copies of the selected photos in a folder, without touching the originals: in the same format or in JPEG, PNG, WebP, TIFF or HEIC, at the original size or smaller, with or without the GPS position. The shooting date is kept and nothing is overwritten. Videos and animated images are copied as they are: if a video contains the position, it stays.
 - **Private photos**: *Move to private* puts them in the library's `private` folder. They no longer appear in the general views or in People: you only see them by opening that folder in *Folders*.
 - The full-screen viewer has arrows, wheel zoom, dragging, `F` for full screen and video playback. Tags are on the right of the photo, in a panel that opens and closes from the tab showing how many there are. There is also "Show in folder".
 - At startup the last folder used is opened again, including the subfolder in *Folders*, and HPM reports the files that are **new or missing** since the last opening, with the list (private photos are not included). If the folder is on a disconnected drive, connect it and press *Refresh*: tags and faces are kept. *Analyze the new ones* looks for faces only in the added photos.
@@ -38,7 +45,7 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - **Privacy**: everything happens on your computer. The OpenCV models (YuNet to find faces, SFace to recognize them) are bundled with the app and don't use the network. Faces and embeddings stay in a local database in the app data; *Delete face data…* deletes them all.
 
 **Backup**
-- In *File → Settings → Backup* choose a folder: once a week, while it is open, HPM saves tags, Favorites, people, faces and settings there in a single file (the photos are not included) and keeps the last 5. *Back up now* makes one at any time. If the folder can't be reached HPM says so and tries again every hour.
+- In *File → Settings → Backup* choose a folder: once a week, while it is open, HPM saves tags, Favorites, albums, people, faces and settings there in a single file (the photos are not included) and keeps the last 5. *Back up now* makes one at any time. If the folder can't be reached HPM says so and tries again every hour.
 - *Restore a backup…* also works on another computer: if the photos are in another folder you choose it, and tags and faces are linked to them again. A copy of the data being replaced is kept.
 - The file contains names and face data: keep it where only you can read it.
 

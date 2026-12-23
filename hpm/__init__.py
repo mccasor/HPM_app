@@ -1,4 +1,4 @@
-__version__ = "1.1.6"  # the build uses it unless the git tag vX.Y.Z is higher (see tools/build.py)
+__version__ = "1.1.7"  # the build uses it unless the git tag vX.Y.Z is higher (see tools/build.py)
 MIN_MACOS = "12.0"     # oldest macOS supported: the dependencies are chosen accordingly
 
 try:

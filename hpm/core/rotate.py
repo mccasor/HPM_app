@@ -15,7 +15,7 @@ import struct
 from PIL import Image, ImageOps
 
 from ..i18n import tr
-from .media import ext_of, is_image
+from .media import ext_of, is_image, media_date
 
 _ORIENTATION = 0x0112
 # new EXIF orientation value after a 90° rotation (clockwise / counterclockwise)
@@ -94,7 +94,23 @@ def _replace(path: str, data: bytes):
 
 
 def rotate(path: str, clockwise: bool = True):
-    """Rotates the photo by 90°. Raises RotateError if the format can't be rotated."""
+    """Rotates the photo by 90°. Raises RotateError if the format can't be rotated. A photo dated only by
+    its file date keeps it (one second later: the thumbnails notice the change)."""
+    try:
+        before = media_date(path)
+    except (OSError, ValueError, OverflowError):
+        before = None
+    _rotate(path, clockwise)
+    if before is None:
+        return
+    try:
+        if media_date(path) != before:
+            os.utime(path, (before.timestamp() + 1,) * 2)
+    except (OSError, ValueError, OverflowError):
+        pass
+
+
+def _rotate(path: str, clockwise: bool):
     if not can_rotate(path):
         raise RotateError(tr("Rotation is not available for this type of file."))
     table = _CW if clockwise else _CCW

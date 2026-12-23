@@ -103,6 +103,11 @@ def _clean_part(part: str) -> str:
     return part or "_"
 
 
+def safe_name(name: str) -> str:
+    """`name` as the name of a file or folder, valid on every system ("" if nothing is left)."""
+    return _clean_part(name.replace("/", "-").replace("\\", "-")) if name.strip() else ""
+
+
 def render(template: str, dt: datetime, original: str = "", n: int | None = None, tag: str = "") -> str:
     vals = _values(dt, original, n, tag)
     return _TOKEN_RE.sub(lambda m: vals.get(_CANONICAL.get(m.group(1), ""), m.group(0)), template)

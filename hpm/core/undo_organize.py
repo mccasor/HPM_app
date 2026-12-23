@@ -60,6 +60,10 @@ class Journal:
             self._f = open(self.path, "a", encoding="utf-8")
             self._committed = True
 
+    def dated(self, mtime: float):
+        """The last file is about to be given another date, after being put in its place."""
+        self._write(dated=mtime)
+
     def failed(self):
         """The last file was not organized."""
         self._write(failed=True)
@@ -81,6 +85,7 @@ class Move:
     mtime: float
     shot: str
     main: bool
+    dated: float | None = None  # date given to the file after putting it there, if changed
 
 
 @dataclass
@@ -131,6 +136,8 @@ def load(path: str) -> Record | None:
                 rec.folders.append(line["folder"])
             elif "failed" in line and rec.moves:
                 rec.moves.pop()
+            elif "dated" in line and rec.moves:
+                rec.moves[-1].dated = line["dated"]
             elif "trashed" in line:
                 rec.trashed += 1
         return rec if rec.moves else None
@@ -150,10 +157,16 @@ def _problem(m: Move, copy: bool) -> tuple[str, bool]:
     if not volume_present(m.dst) or not volume_present(m.src):
         return tr("its drive is not connected"), True
     st = os.stat(m.dst)
-    if st.st_size != m.size or abs(st.st_mtime - m.mtime) > _MTIME_TOLERANCE:
+    # interrupted before giving it the new date, it still has the original one
+    if st.st_size != m.size or not any(abs(st.st_mtime - t) <= _MTIME_TOLERANCE for t in (m.dated, m.mtime)
+                                       if t is not None):
         return tr("modified after the organization"), False
     if copy and not os.path.exists(m.src):
         return tr("the original is no longer there: the copy stays"), False
+    if copy:
+        original = os.stat(m.src)  # e.g. another memory card, with a photo of the same name
+        if original.st_size != m.size or abs(original.st_mtime - m.mtime) > _MTIME_TOLERANCE:
+            return tr("the original has changed: the copy stays"), False
     if not copy and os.path.exists(m.src):
         return tr("there is another file in its previous place"), True
     return "", False
@@ -227,6 +240,11 @@ def undo(path: str, rec: Record, progress: Callable[..., None] | None = None,
             else:
                 os.makedirs(os.path.dirname(m.src), exist_ok=True)
                 transfer(m.dst, m.src, False)
+                if m.dated is not None:
+                    try:
+                        os.utime(m.src, (m.mtime, m.mtime))
+                    except OSError:
+                        pass
         except Exception as e:  # noqa: BLE001 - shown to the user
             out.skipped.append((m.dst, str(e) or type(e).__name__))
             retry = True

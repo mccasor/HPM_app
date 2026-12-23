@@ -4,9 +4,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from PySide6.QtCore import (QAbstractListModel, QEasingCurve, QModelIndex, QPoint, QPointF, QPropertyAnimation,
+from PySide6.QtCore import (QAbstractListModel, QMimeData, QEasingCurve, QModelIndex, QPoint, QPointF, QPropertyAnimation,
                             QRect, QRectF, QSize, Qt, QTimer, Signal)
-from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QGraphicsOpacityEffect, QLabel, QListView,
                                QStyle, QStyledItemDelegate)
 
@@ -75,6 +75,10 @@ class MediaModel(QAbstractListModel):
 
     def entries(self) -> list[Entry]:
         return [it for it in self.items if isinstance(it, Entry)]
+
+    def flags(self, index):
+        flags = super().flags(index)
+        return flags | Qt.ItemFlag.ItemIsDragEnabled if index.isValid() else flags
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.items)
@@ -240,7 +244,7 @@ class MediaDelegate(QStyledItemDelegate):
         p.drawRoundedRect(QRectF(r.left() + 10, iy + ih * 0.18, iw, ih * 0.82), 2, 2)
         p.restore()
         p.drawText(r.adjusted(int(16 + iw), 0, -10, -8), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                   f"{it.count} {'elemento' if it.count == 1 else 'elementi'}")
+                   trn(it.count, "1 item", "{n} items"))
 
     def _lock_icon(self, p: QPainter, r: QRect):
         w = r.width() * 0.26
@@ -314,6 +318,7 @@ class MediaGrid(QListView):
     """Grid list that fills the available width."""
 
     activatedItem = Signal(object)  # FolderItem or Entry
+    dropped = Signal(int)  # the selected photos were dragged before this row (see enable_reorder)
 
     def __init__(self, provider: ThumbnailProvider, show_date_popup: bool = False, parent=None, tags=None):
         super().__init__(parent)
@@ -337,6 +342,7 @@ class MediaGrid(QListView):
         self.setFrameShape(QListView.Shape.NoFrame)
         self.setWordWrap(False)
         self.target_size = 180
+        self._drop_row: int | None = None
         self.activated.connect(self._on_activated)
 
         self.popup = None
@@ -401,6 +407,78 @@ class MediaGrid(QListView):
 
     def selected_entries(self) -> list[Entry]:
         return [i.data(ItemRole) for i in self.selectedIndexes() if isinstance(i.data(ItemRole), Entry)]
+
+    # --- dragging to change the order ----------------------------------------
+    def enable_reorder(self):
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+
+    def startDrag(self, _actions):
+        if not self.selected_entries():
+            return
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData("application/x-hpm-order", b"1")
+        drag.setMimeData(mime)
+        pm = self.provider.get(self.selected_entries()[0].path)
+        if pm is not None:
+            drag.setPixmap(pm.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation))
+        drag.exec(Qt.DropAction.MoveAction)
+        self._set_drop_row(None)
+
+    def drop_row_at(self, pos: QPoint) -> int:
+        """Row before which a photo dropped in `pos` goes."""
+        idx = self.indexAt(pos)
+        if not idx.isValid():  # empty space at the end of a row, or below the last one
+            idx = self.indexAt(QPoint(self.delegate.cell // 2, pos.y()))
+            if not idx.isValid():
+                return self.model_.rowCount()
+            cols = max(1, self.viewport().width() // self.delegate.cell)
+            return min(self.model_.rowCount(), idx.row() + cols)
+        return idx.row() + (pos.x() > self.visualRect(idx).center().x())
+
+    def _set_drop_row(self, row: int | None):
+        if row != self._drop_row:
+            self._drop_row = row
+            self.viewport().update()
+
+    def dragEnterEvent(self, e):
+        e.acceptProposedAction() if e.source() is self else e.ignore()
+
+    def dragMoveEvent(self, e):
+        if e.source() is not self:
+            e.ignore()
+            return
+        pos = e.position().toPoint()
+        self._set_drop_row(self.drop_row_at(pos))
+        bar, edge = self.verticalScrollBar(), 40
+        if pos.y() < edge:
+            bar.setValue(bar.value() - 15)
+        elif pos.y() > self.viewport().height() - edge:
+            bar.setValue(bar.value() + 15)
+        e.acceptProposedAction()
+
+    def dragLeaveEvent(self, _e):
+        self._set_drop_row(None)
+
+    def dropEvent(self, e):
+        if e.source() is not self:
+            e.ignore()
+            return
+        row = self.drop_row_at(e.position().toPoint())
+        self._set_drop_row(None)
+        e.acceptProposedAction()
+        QTimer.singleShot(0, lambda: self.dropped.emit(row))  # when the drag has finished
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._drop_row is None or not self.model_.rowCount():
+            return
+        last = self._drop_row >= self.model_.rowCount()
+        r = self.visualRect(self.model_.index(self.model_.rowCount() - 1 if last else self._drop_row))
+        x = r.right() if last else r.left()
+        p = QPainter(self.viewport())
+        p.fillRect(QRect(max(0, x - 2), r.top() + 2, 4, r.height() - 4), QColor(10, 132, 255))
 
     # --- month/year popup --------------------------------------------------
     def top_left_entry(self) -> Entry | None:

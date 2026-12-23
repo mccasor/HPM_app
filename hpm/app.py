@@ -24,7 +24,8 @@ from .ui.duplicates_page import DuplicatesPage
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
-from .ui.icons import duplicates_icon, library_icon, organize_icon, people_icon
+from .ui.icons import home_icon, duplicates_icon, library_icon, organize_icon, people_icon
+from .ui.home_page import HomePage
 from .ui.settings_dialog import SettingsDialog
 from .ui.style import Style, style_sheet
 from .ui.tags_ui import Tags
@@ -54,11 +55,12 @@ def shortcuts() -> list:
             ("⌥⌘R" if MAC else "Ctrl+Alt+R", tr("Rotates right")),
             ("T", tr("Tags")),
             ("F", tr("Full screen")),
+            ("S", tr("Slideshow (Space pauses it)")),
             (tr("Wheel / double click"), "Zoom"),
             ("Esc", tr("Closes")),
         ]),
         (tr("Window"), [
-            (f"{CMD}1  {CMD}2  {CMD}3  {CMD}4", tr("Library, Organize, People, Duplicates")),
+            (f"{CMD}1 … {CMD}5", tr("Home, Library, Organize, People, Duplicates")),
             (f"{CMD}O", tr("Choose the library folder")),
             (f"{CMD}," if MAC else "Ctrl+,", tr("Settings")),
         ]),
@@ -161,6 +163,10 @@ class MainWindow(QMainWindow):
         self.faces = FaceService(data_dir, self.tags, self.settings, self)
         self.library = LibraryPage(cache_dir, self.settings, self.tags)
         self.library.faces = self.faces
+        self.home = HomePage(self.library)
+        self.home.choose_requested.connect(self._choose_library)
+        self.home.organize_requested.connect(lambda: self.show_page(self.organize))
+        self.home.favorites_requested.connect(self._show_favorites)
         self.organize = OrganizePage(self.library.provider, self.settings, self.tags, self.faces,
                                      journal_path=os.path.join(data_dir, undo_organize.FILE_NAME))
         self.people = PeoplePage(self.faces, self.library)
@@ -181,10 +187,11 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(18, 18))
-        for text, icon in ((tr("Library"), library_icon()), (tr("Organize"), organize_icon()),
+        for text, icon in ((tr("Home"), home_icon()), (tr("Library"), library_icon()), (tr("Organize"), organize_icon()),
                            (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon())):
             QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
+        self.pages.addWidget(self.home)
         self.pages.addWidget(self.library)
         self.pages.addWidget(self.organize)
         self.pages.addWidget(self.people)
@@ -224,7 +231,8 @@ class MainWindow(QMainWindow):
             self.resize(1280, 820)
 
         root = self.settings.value("library_root", "")
-        self.nav.setCurrentRow(0 if root else 1)
+        # with no library yet, Home explains how to start
+        self.show_page(self.library if root and self.settings.value("start_page", "home") == "library" else self.home)
         self.library.load(root)  # if it can't be reached (e.g. disconnected drive) the page says so
         if self.settings.value("updates/auto", True, type=bool):
             timer = QTimer(self)  # owned by the window: it stops if the window is replaced
@@ -267,7 +275,7 @@ class MainWindow(QMainWindow):
         action(file_m, tr("Exit"), self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
 
         view_m = mb.addMenu(tr("View"))
-        for i, name in enumerate((tr("Library"), tr("Organize"), tr("People"), tr("Duplicates"))):
+        for i, name in enumerate((tr("Home"), tr("Library"), tr("Organize"), tr("People"), tr("Duplicates"))):
             action(view_m, name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
 
         help_m = mb.addMenu(tr("Help"))
@@ -290,13 +298,20 @@ class MainWindow(QMainWindow):
         self.settings.setValue("language", code)
         self.language_changed.emit(code)
 
+    def show_page(self, page: QWidget):
+        self.nav.setCurrentRow(self.pages.indexOf(page))
+
+    def _show_favorites(self):
+        self.show_page(self.library)
+        self.library.show_favorites()
+
     def _show_page(self, i: int):
         self.pages.setCurrentIndex(i)
         if self.pages.currentWidget() is self.duplicates:
             self.duplicates.suggest_folder(self.library.root)
 
     def _choose_library(self):
-        self.nav.setCurrentRow(0)
+        self.show_page(self.library)
         self.library.choose_root()
 
     def show_about(self):
@@ -597,7 +612,7 @@ class MainWindow(QMainWindow):
             self.library.load(root, quiet=True)
 
     def _analyze_new(self, paths: list[str]):
-        self.nav.setCurrentRow(2)
+        self.show_page(self.people)
         self.people.analyze_new(paths)
 
     def _after_delete(self, paths: list[str]):
@@ -621,6 +636,8 @@ class MainWindow(QMainWindow):
             work.append(tr("the face analysis"))
         if self.duplicates.task and self.duplicates.task.running():
             work.append(tr("the duplicate check"))
+        if self.library.exporter.task and self.library.exporter.task.running():
+            work.append(tr("the export"))
         if self.install_task and self.install_task.running():
             work.append(tr("the download of the update"))
         return work
@@ -642,7 +659,8 @@ class MainWindow(QMainWindow):
                 return
         # stop everything and wait for the threads to finish before closing the databases
         tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task,
-                              self.update_task, self.install_task, self.backups.task, self.restore_task) if t]
+                              self.update_task, self.install_task, self.backups.task, self.restore_task,
+                              self.library.exporter.task) if t]
         for t in tasks:
             t.blockSignals(True)   # no summaries or dialogs from an interrupted task
             t.cancel()
@@ -650,6 +668,10 @@ class MainWindow(QMainWindow):
         try:
             for t in tasks:
                 t.wait(30)
+            # what has already been done stays: tags, albums and faces must follow those files
+            self.organize.saver.save_interrupted()
+            self.duplicates.saver.save_interrupted()
+            self.faces.save_interrupted()
         finally:
             QApplication.restoreOverrideCursor()
         self.settings.setValue("geometry", self.saveGeometry())

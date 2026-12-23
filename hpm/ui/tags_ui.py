@@ -58,6 +58,28 @@ class Tags(QObject):
     def forget(self, paths):
         self._do(self.store.forget, list(paths))
 
+    # albums
+    def create_album(self, name):
+        return self._do(self.store.create_album, name)
+
+    def rename_album(self, album, name):
+        return self._do(self.store.rename_album, album, name)
+
+    def delete_album(self, album):
+        self._do(self.store.delete_album, album)
+
+    def add_to_album(self, album, paths):
+        return self._do(self.store.add_to_album, album, list(paths))
+
+    def remove_from_album(self, album, paths):
+        self._do(self.store.remove_from_album, album, list(paths))
+
+    def order_album(self, album, paths):
+        self._do(self.store.order_album, album, list(paths))
+
+    def replace_in_albums(self, pairs):
+        self._do(self.store.replace_in_albums, list(pairs))
+
     def restore_links(self, removed, added):
         self._do(self.store.restore_links, removed, added)
 

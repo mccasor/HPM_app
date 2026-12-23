@@ -15,7 +15,7 @@ from ..core import duplicates, naming, organizer, undo_organize
 from ..core.media import format_date
 from .duplicates_dialog import DuplicatesDialog, human_size
 from .tags_ui import TagPhotosDialog, Tags
-from .tasks import Task
+from .tasks import Saver, Task
 from .thumbnails import ThumbnailProvider
 from .widgets import ProgressBar, photo_count, run_modal
 
@@ -137,6 +137,7 @@ class OrganizePage(QWidget):
         self.settings = settings
         self.task: Task | None = None
         self.analysis: organizer.Analysis | None = None
+        self.saver = Saver()
 
         # folders
         self.source = FolderField(tr("Folder with the photos to organize"))
@@ -510,21 +511,21 @@ class OrganizePage(QWidget):
             self.task.always_finish = True
             self.task.progress.connect(self._on_progress)
             self.task.finished.connect(lambda matched, t=self.task: self._faces_done(t, matched, opts, to_import,
-                                                                                    rejected))
+                                                                                    rejected, an.groups))
             self.task.failed.connect(self._failed)
             self.task.start()
             return
-        self._continue(opts, to_import, rejected)
+        self._continue(opts, to_import, rejected, an.groups)
 
-    def _faces_done(self, task, matched, opts, to_import, rejected):
+    def _faces_done(self, task, matched, opts, to_import, rejected, groups):
         self._busy(False)
         self.faces.apply_matches(matched)   # the faces already recognized stay, even if cancelled
         if task.is_cancelled():
             self._cancelled()
             return
-        self._continue(opts, to_import, rejected)
+        self._continue(opts, to_import, rejected, groups)
 
-    def _continue(self, opts: organizer.Options, to_import, rejected: list[str]):
+    def _continue(self, opts: organizer.Options, to_import, rejected: list[str], groups):
         # after “Tag them now” it asks again: whoever closes the dialog can still cancel
         while self._uses_tag():
             untagged = sum(1 for it in to_import if not self.tags.tags_of(it.path))
@@ -544,6 +545,7 @@ class OrganizePage(QWidget):
             if box.clickedButton() is not now:
                 break
             self._tag_items(to_import)
+        opts.reserved = frozenset(self.tags.known_keys() | (self.faces.store.known_keys() if self.faces else set()))
         try:
             assignments = organizer.plan(opts, to_import)
         except naming.TemplateError as e:
@@ -556,8 +558,9 @@ class OrganizePage(QWidget):
 
         self._busy(True)
         self.task = Task(lambda task: organizer.execute(opts, assignments, rejected, task.report,
-                                                        task.is_cancelled, self.journal_path))
+                                                        task.is_cancelled, self.journal_path, groups))
         self.task.always_finish = True  # if interrupted, still shows what was done
+        self.saver.expect(self.task, lambda res: self._update_tags_after(opts, res, groups))
         self.task.progress.connect(self._on_progress)
         self.task.finished.connect(lambda res: self._done(opts, res))
         self.task.failed.connect(self._failed)
@@ -606,17 +609,23 @@ class OrganizePage(QWidget):
         self.task.cancelled_sig.connect(self._cancelled)
         self.task.start()
 
-    def _update_tags_after(self, opts: organizer.Options, res: organizer.Result):
+    def _update_tags_after(self, opts: organizer.Options, res: organizer.Result, groups=()):
         """The tags (all of them, not only the one used for the folder) follow the files."""
         pairs = [(a.item.path, a.target) for a in res.done]
+        trashed = {p for p in res.rejected if not os.path.exists(p)} if opts.trash_rejected else set()
+        if trashed:  # first the photos kept get the tags of their discarded duplicates, then they are followed
+            left = organizer.heirs(groups, res.rejected, trashed, [s for s, _ in pairs])
+            self.tags.copy_tags([(p, k) for p, kept in left for k in kept])
+            self.tags.replace_in_albums([(p, kept[0]) for p, kept in left])
         if pairs:
             self.tags.copy_tags(pairs)
         gone = {src for src, _ in pairs if not os.path.exists(src)}
+        self.tags.replace_in_albums([(s, t) for s, t in pairs if s in gone])  # copies don't enter the albums
         if self.faces:  # faces follow the files too
             self.faces.store.move_keys([(s, t) for s, t in pairs if s in gone])
             self.faces.store.copy_keys([(s, t) for s, t in pairs if s not in gone])
-        if opts.trash_rejected:
-            trashed = {p for p in res.rejected if not os.path.exists(p)}
+            self.faces.store.redated([t for _, t in pairs])
+        if trashed:
             gone |= trashed
             if self.faces:
                 self.faces.store.forget(trashed)
@@ -627,7 +636,7 @@ class OrganizePage(QWidget):
 
     def _done(self, opts: organizer.Options, res: organizer.Result):
         self._busy(False)
-        self._update_tags_after(opts, res)
+        self.saver.save(res)
         lines = [f"{os.path.basename(a.item.path)}  →  {os.path.relpath(a.target, opts.destination)}"
                  for a in res.done]
         if res.rejected:
@@ -693,13 +702,13 @@ class OrganizePage(QWidget):
         self._busy(True)
         self.task = Task(lambda task: undo_organize.undo(self.journal_path, rec, task.report, task.is_cancelled))
         self.task.always_finish = True  # if interrupted, still shows what was put back
+        self.saver.expect(self.task, lambda res: self._save_undone(rec, res))
         self.task.progress.connect(self._on_progress)
         self.task.finished.connect(lambda res: self._undone(rec, res))
         self.task.failed.connect(self._failed)
         self.task.start()
 
-    def _undone(self, rec: undo_organize.Record, res: undo_organize.Undone):
-        self._busy(False)
+    def _save_undone(self, rec: undo_organize.Record, res: undo_organize.Undone):
         # tags and faces follow the files, with the changes made after the organization
         self.tags.move_tags(res.pairs)
         if self.faces:
@@ -709,7 +718,12 @@ class OrganizePage(QWidget):
                     if rec.copy and store.count_faces([src])[1] > store.count_faces([dst])[1]}
             store.forget(keep)
             store.move_keys([(dst, src) for dst, src in res.pairs if dst not in keep])
+            store.redated([src for _, src in res.pairs])
             self.faces.changed.emit()
+
+    def _undone(self, rec: undo_organize.Record, res: undo_organize.Undone):
+        self._busy(False)
+        self.saver.save(res)
         n = len(res.pairs)
         summary = trn(n, "Undone: 1 copy moved to the trash", "Undone: {n} copies moved to the trash") if rec.copy \
             else trn(n, "Undone: 1 file put back", "Undone: {n} files put back")

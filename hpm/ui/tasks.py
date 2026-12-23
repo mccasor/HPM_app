@@ -10,6 +10,27 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from ..core.eta import Eta
 
 
+class Saver:
+    """Records in the databases the outcome of a task that touches the files. It is done once only: when the
+    result arrives or, if the app closes first, before the databases are closed."""
+
+    def __init__(self):
+        self._task: Task | None = None
+        self._save: Callable[[Any], None] | None = None
+
+    def expect(self, task: "Task", save: Callable[[Any], None]):
+        self._task, self._save = task, save
+
+    def save(self, result: Any):
+        save, self._save = self._save, None
+        if save and result is not None:
+            save(result)
+
+    def save_interrupted(self):
+        if self._task:
+            self.save(self._task.result)
+
+
 class Task(QObject):
     progress = Signal(str, int, int)   # phase, done, total
     finished = Signal(object)          # result
@@ -24,6 +45,7 @@ class Task(QObject):
         self._done = threading.Event()
         self._started = False
         self._eta = Eta()
+        self.result: Any = None  # what the function returned, partial if cancelled
 
     def cancel(self):
         self._cancel.set()
@@ -67,7 +89,7 @@ class Task(QObject):
 
     def _run(self):
         try:
-            result = self._fn(*self._args, task=self, **self._kwargs)
+            result = self.result = self._fn(*self._args, task=self, **self._kwargs)
         except Exception as e:  # noqa: BLE001
             from ..core.organizer import Cancelled
             if isinstance(e, Cancelled) or self.is_cancelled():

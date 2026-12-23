@@ -14,7 +14,7 @@ from ..core.private import private_dir
 from .duplicates_dialog import DuplicatesDialog, human_size
 from .organize_page import FolderField, sensitivity_labels
 from .tags_ui import Tags
-from .tasks import Task
+from .tasks import Saver, Task
 from .thumbnails import ThumbnailProvider
 from .widgets import ProgressBar
 
@@ -30,6 +30,7 @@ class DuplicatesPage(QWidget):
         self.tags = tags
         self.faces = faces
         self.task: Task | None = None
+        self.saver = Saver()
         self._suggested = ""  # library folder put in the field by the app, not typed by the user
 
         title = QLabel(tr("Duplicate check"))
@@ -185,7 +186,8 @@ class DuplicatesPage(QWidget):
         else:
             # if interrupted, still shows what was done
             self._run(lambda task: organizer.trash_duplicates(an.groups, rejected, task.report, task.is_cancelled),
-                      lambda res: self._done(an.groups, set(rejected), res), always_finish=True)
+                      self._done, always_finish=True)
+            self.saver.expect(self.task, lambda res: self._save(an.groups, rejected, res))
 
     def _confirm(self, groups, rejected: set[str]) -> bool:
         n = len(rejected)
@@ -202,17 +204,23 @@ class DuplicatesPage(QWidget):
         box.exec()
         return box.clickedButton() is ok
 
-    def _done(self, groups, rejected: set[str], res: organizer.Result):
-        self._busy(False)
+    def _save(self, groups, rejected: list[str], res: organizer.Result):
         gone = set(res.rejected)
         if gone:
-            # the tags of a discarded copy are not lost: the photos kept in its group get them
-            self.tags.copy_tags([(m.path, k.path) for g in groups for m in g if m.path in gone
-                                 for k in g if k.path not in rejected and os.path.exists(k.path)])
+            # the tags of a discarded copy are not lost: the photos kept in its group get them, and the first
+            # one takes its place in the albums
+            left = organizer.heirs(groups, rejected, gone)
+            self.tags.copy_tags([(p, k) for p, kept in left for k in kept])
+            self.tags.replace_in_albums([(p, kept[0]) for p, kept in left])
             self.tags.forget(gone)
             if self.faces:
                 self.faces.store.forget(gone)
                 self.faces.changed.emit()
+
+    def _done(self, res: organizer.Result):
+        self._busy(False)
+        self.saver.save(res)
+        gone = set(res.rejected)
         lines = []
         if res.rejected:
             lines += [tr("Duplicates in the trash:")] + [f"  {p}" for p in res.rejected]

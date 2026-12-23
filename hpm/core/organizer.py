@@ -11,7 +11,7 @@ from ..i18n import tr
 from . import duplicates, naming
 from .tags import tag_label
 from .fsutil import compare_key, inside, same_path, transfer, trash
-from .media import image_size, is_video, iter_media, media_date
+from .media import file_date, filename_date, image_size, is_video, iter_media, media_date
 from .undo_organize import Journal
 
 Progress = Callable[..., None]  # (phase, done, total[, (work done, total work)])
@@ -53,6 +53,9 @@ class Options:
     tag_lookup: Callable[[str], list[str]] | None = None
     untagged_folder: str = ""  # "" = the default name; photos with several tags go in the first one added
     exclude: tuple[str, ...] = ()         # folders not to touch nor show (e.g. the private photos)
+    # keys (compare_key) of photos that are no longer there but still have tags, albums or faces: their names
+    # are not given to other photos, which would get those data
+    reserved: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -109,8 +112,10 @@ def analyze(opts: Options, progress: Progress | None = None,
     pool = list(items)
     if opts.compare_destination and os.path.isdir(opts.destination) and not same_path(
             opts.destination, opts.source):
-        pool += scan(opts.destination, True, True, None, progress, cancelled,
-                      tr("Reading the destination"), opts.exclude)
+        # the source may be inside the destination: a file is not a duplicate of itself
+        mine = {compare_key(it.path) for it in items}
+        pool += [m for m in scan(opts.destination, True, True, None, progress, cancelled,
+                                 tr("Reading the destination"), opts.exclude) if compare_key(m.path) not in mine]
 
     groups = duplicates.group_similar(
         [it.path for it in pool], opts.threshold,
@@ -133,20 +138,30 @@ def trash_duplicates(groups: list[list[MediaItem]], rejected: list[str], progres
                      cancelled: Callable[[], bool] | None = None) -> Result:
     """Moves the discarded duplicates to the trash. If the photos to keep of a group have disappeared in
     the meantime (moved, drive disconnected), the others of that group are not touched."""
-    drop = set(rejected)
-    safe, errors = [], []
+    return execute(Options("", "", trash_rejected=True), [], rejected, progress, cancelled, groups=groups)
+
+
+def _without_kept(groups: list[list[MediaItem]], rejected: list[str], placed: dict[str, str]) -> set[str]:
+    """Discarded photos of the groups in which none of the photos to keep exists any more. `placed`: where
+    the organized files are now."""
+    drop, lost = set(rejected), set()
     for g in groups:
-        kept = [m for m in g if m.path not in drop]
-        lost = bool(kept) and not any(os.path.isfile(m.path) for m in kept)
-        for m in g:
-            if m.path in drop:
-                if lost:
-                    errors.append((m.path, tr("not touched: the photo to keep is no longer there")))
-                else:
-                    safe.append(m.path)
-    res = execute(Options("", "", trash_rejected=True), [], safe, progress, cancelled)
-    res.errors = errors + res.errors
-    return res
+        kept = [m.path for m in g if m.path not in drop]
+        if kept and not any(os.path.isfile(p) or os.path.isfile(placed.get(p, p)) for p in kept):
+            lost.update(m.path for m in g if m.path in drop)
+    return lost
+
+
+def heirs(groups: list[list[MediaItem]], rejected, gone, placed=()) -> list[tuple[str, list[str]]]:
+    """For each discarded photo that is `gone`, the photos kept in its group: they get its tags, and the
+    first one its place in the albums. `placed`: previous paths of the files just organized."""
+    drop, gone, placed = set(rejected), set(gone), set(placed)
+    out = []
+    for g in groups:
+        kept = [m.path for m in g if m.path not in drop and (m.path in placed or os.path.exists(m.path))]
+        if kept:
+            out += [(m.path, kept) for m in g if m.path in gone]
+    return out
 
 
 def default_keep(group: list[MediaItem]) -> set[str]:
@@ -205,9 +220,13 @@ def _sidecars(item: MediaItem, listing: dict[str, dict[str, str]]) -> list[tuple
     return found
 
 
-def _is_free(target: str, taken: set[str], reuse: str | None) -> bool:
-    return compare_key(target) not in taken and (
-        not os.path.exists(target) or (reuse is not None and same_path(target, reuse)))
+def _is_free(target: str, taken: set[str], reuse: str | None, reserved: frozenset[str] = frozenset()) -> bool:
+    key = compare_key(target)
+    if key in taken:
+        return False
+    if reuse is not None and same_path(target, reuse):
+        return True
+    return key not in reserved and not os.path.exists(target)
 
 
 def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
@@ -243,7 +262,7 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
                        for it in shot]
             side = {it.path: [(src, os.path.join(folder, base + suffix)) for src, suffix in extras[it.path]]
                     for it in shot}
-            ok = all(_is_free(t, taken, it.path) for it, t in targets) and all(
+            ok = all(_is_free(t, taken, it.path, opts.reserved) for it, t in targets) and all(
                 _is_free(t, taken, src) for pairs in side.values() for src, t in pairs)
             if ok and len({compare_key(t) for _, t in targets}) == len(targets):
                 break
@@ -345,21 +364,44 @@ def _place(src: str, dst: str, copy: bool, journal: Journal | None, shot: str, m
     journal.done()
 
 
+def _weak_date(item: MediaItem) -> bool:
+    """The date of the file is only in its name or in its file date: moving or copying it may lose it."""
+    try:
+        return item.date in (filename_date(item.path), file_date(item.path))
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
+def _keep_date(item: MediaItem, target: str, journal: Journal | None):
+    """If the new name no longer has the shooting date, it is kept as the date of the file."""
+    try:
+        if (filename_date(target) or file_date(target)).date() == item.date.date():
+            return
+        when = item.date.timestamp()
+        if journal:
+            journal.dated(when)
+        os.utime(target, (when, when))
+    except (OSError, ValueError, OverflowError):
+        pass  # the file has been organized anyway
+
+
 def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
             progress: Progress | None = None, cancelled: Callable[[], bool] | None = None,
-            journal_path: str = "") -> Result:
-    """`journal_path`: where to record what is done, for `undo_organize`."""
+            journal_path: str = "", groups: list[list[MediaItem]] = ()) -> Result:
+    """`journal_path`: where to record what is done, for `undo_organize`. `groups`: those of the duplicates;
+    the discarded photos are not touched if the ones to keep have disappeared."""
     if not journal_path:
-        return _execute(opts, assignments, rejected, progress, cancelled, None)
+        return _execute(opts, assignments, rejected, progress, cancelled, None, groups)
     journal = Journal(journal_path, opts.source, opts.destination, opts.copy)
     try:
-        return _execute(opts, assignments, rejected, progress, cancelled, journal)
+        return _execute(opts, assignments, rejected, progress, cancelled, journal, groups)
     finally:
         journal.close()
 
 
 def _execute(opts: Options, assignments: list[Assignment], rejected: list[str], progress: Progress | None,
-             cancelled: Callable[[], bool] | None, journal: Journal | None) -> Result:
+             cancelled: Callable[[], bool] | None, journal: Journal | None,
+             groups: list[list[MediaItem]]) -> Result:
     res = Result()
     total = len(assignments) + (len(rejected) if opts.trash_rejected else 0)
     done = 0
@@ -373,7 +415,10 @@ def _execute(opts: Options, assignments: list[Assignment], rejected: list[str], 
         shot = os.path.splitext(a.target)[0]
         try:
             if not same_path(a.item.path, a.target):
+                weak = _weak_date(a.item)
                 _place(a.item.path, a.target, opts.copy, journal, shot, True)
+                if weak:
+                    _keep_date(a.item, a.target, journal)
             res.done.append(a)
         except Exception as e:  # noqa: BLE001 - the error is shown to the user
             res.errors.append((a.item.path, str(e)))
@@ -393,9 +438,13 @@ def _execute(opts: Options, assignments: list[Assignment], rejected: list[str], 
         res.rejected = list(rejected)  # they stay where they are
     else:
         # res.rejected only has those that really ended up in the trash (none if cancelled before)
+        lost = _without_kept(groups, rejected, {a.item.path: a.target for a in res.done})
         for p in rejected:
             if cancelled and cancelled():
                 break
+            if p in lost:
+                res.errors.append((p, tr("not touched: the photo to keep is no longer there")))
+                continue
             try:
                 trash(p)
                 res.rejected.append(p)

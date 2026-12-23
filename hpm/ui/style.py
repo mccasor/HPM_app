@@ -167,6 +167,9 @@ QToolButton#disclosure:hover { color: #6cb4ff; }
 
 #viewer, #viewer QStackedWidget, #viewer QVideoWidget { background: #000000; }
 #viewer #viewerBar { background: #1e1e1e; border-bottom: 1px solid rgba(0, 0, 0, 0.6); }
+#selectionButtons { background: transparent; }
+#slideCaption { background: rgba(0, 0, 0, 0.55); color: #ffffff; font-size: 16px; border-radius: 10px;
+    padding: 8px 14px; }
 #viewerTitle { font-size: 13px; font-weight: 600; color: #ffffff; }
 #viewerCounter { color: rgba(255, 255, 255, 0.55); }
 QPushButton#viewerNav, QPushButton#iconBtn { padding: 0; }

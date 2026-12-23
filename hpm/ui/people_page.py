@@ -141,7 +141,8 @@ class FaceService(QObject):
                 self.tags.rename(new, old)
             self.tags.restore_links(s.links_removed, s.links_added)
             for label in s.created:  # otherwise the name would stay taken by an empty tag
-                self.tags.delete(label)
+                if not self.tags.paths_with([label]):  # the photos tagged by hand in the meantime keep it
+                    self.tags.delete(label)
         self.changed.emit()
         return text
 
@@ -221,6 +222,8 @@ class FaceService(QObject):
         self.changed.emit()
 
     def merge(self, src: int, dst: int):
+        if src == dst:
+            return
         a, b = self.store.person(src).label, self.store.person(dst).label
         with self._action(tr("Person “{a}” merged with “{b}”", a=a, b=b)):
             self.store.merge_persons(src, dst)
@@ -270,6 +273,12 @@ class FaceService(QObject):
             sig.connect(lambda *_, t=task: self._analysis_over(t))
         self.busy_changed.emit(True)
         return task
+
+    def save_interrupted(self):
+        """The app is closing during an analysis: the people already recognized become tags."""
+        if self.analysis and self.analysis.result:
+            self.apply_matches(self.analysis.result)
+        self.analysis = None
 
     def _analysis_over(self, task: Task):
         if self.analysis is task:
@@ -337,13 +346,14 @@ def sync_undo_button(b: QPushButton, text: str):
 class ChoosePersonDialog(QDialog):
     """The name already exists: merge with an existing person or create a new one (name_1, name_2…)."""
 
-    def __init__(self, service: FaceService, name: str, parent=None):
+    def __init__(self, service: FaceService, name: str, parent=None, renaming: int | None = None):
+        """`renaming`: the person who is getting the name, not to be proposed."""
         super().__init__(parent)
         self.setWindowTitle(tr("Name already in use"))
         self.choice: int | None = None   # id of the person to merge with
         self.create_new = False
         store = service.store
-        existing = store.persons_named(name)
+        existing = [p for p in store.persons_named(name) if p.id != renaming]
         lay = QVBoxLayout(self)
         intro = QLabel(trn(
             len(existing),
@@ -572,7 +582,7 @@ class PersonDialog(QDialog):
             return
         same = [q for q in self.service.store.persons_named(name) if q.id != self.pid]
         if same:
-            dlg = ChoosePersonDialog(self.service, name, self)
+            dlg = ChoosePersonDialog(self.service, name, self, renaming=self.pid)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             if not dlg.create_new:

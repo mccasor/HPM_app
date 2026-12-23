@@ -81,12 +81,16 @@ class FaceEngine:
         self.recognizer = _load_recognizer(cv2, d)
 
     def analyze(self, path: str) -> list[Detection]:
+        """The faces of a photo; none if the image is corrupted. OSError if the file can't be read."""
         from PIL import Image
         from .media import load_oriented  # also registers HEIC support
         try:
             img = load_oriented(path, "RGB", (MAX_SIDE * 2, MAX_SIDE * 2)).convert("RGB")
             img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
         except Exception:
+            with open(path, "rb") as f:  # corrupted image, or drive disconnected?
+                while f.read(1 << 20):
+                    pass
             return []
         rgb = np.asarray(img)
         bgr = self.cv2.cvtColor(rgb, self.cv2.COLOR_RGB2BGR)
@@ -419,6 +423,8 @@ class FaceStore:
             return old.label, label
 
     def merge_persons(self, src: int, dst: int):
+        if src == dst:
+            return
         with self._lock:
             self._db.execute("UPDATE faces SET person = ? WHERE person = ?", (dst, src))
             self._db.execute("DELETE FROM persons WHERE id = ?", (src,))
@@ -570,6 +576,23 @@ class FaceStore:
                 self._db.execute("INSERT OR REPLACE INTO scanned VALUES (?, ?, ?)", (b, *row))
             self._db.commit()
 
+    def known_keys(self) -> set[str]:
+        """Photos with faces."""
+        with self._lock:
+            return {k for (k,) in self._db.execute("SELECT DISTINCT key FROM faces")}
+
+    def redated(self, paths):
+        """Only the date of these files has changed: they don't need to be analyzed again."""
+        with self._lock:
+            for p in paths:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                self._db.execute("UPDATE scanned SET mtime = ? WHERE key = ? AND size = ?",
+                                 (st.st_mtime, self.key(p), st.st_size))
+            self._db.commit()
+
     def not_scanned(self, paths) -> list[str]:
         """The photos (not videos) still to analyze, or modified after the analysis."""
         from .media import is_image
@@ -702,9 +725,18 @@ def analyze_paths(engine: FaceEngine, store: FaceStore, paths, threshold: float 
     for i, (p, mtime, size) in enumerate(todo):
         if cancelled and cancelled():
             break
-        ids = store.add_detections(p, mtime, size, engine.analyze(p))
-        for fid, pid in store.auto_assign(ids, threshold) if threshold is not None else ():
-            matched.append((store.key(p), pid))
+        # a photo that can't be read (drive disconnected) or that was moved or modified in the meantime is not
+        # recorded: it would result without faces, and those with a name would be lost
+        try:
+            found = engine.analyze(p)
+            st = os.stat(p)
+            readable = (st.st_mtime, st.st_size) == (mtime, size)
+        except OSError:
+            readable = False
+        if readable:
+            ids = store.add_detections(p, mtime, size, found)
+            for fid, pid in store.auto_assign(ids, threshold) if threshold is not None else ():
+                matched.append((store.key(p), pid))
         if progress:
             progress(i + 1, len(todo))
     return matched

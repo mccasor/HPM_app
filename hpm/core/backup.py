@@ -35,8 +35,8 @@ _CROP = re.compile(r"faces/(\d+\.jpg)")
 
 # settings worth saving. Not the others: some only make sense on their computer (window position, backup
 # folder), and on macOS QSettings also lists the preferences of the system
-_SETTINGS = ("org/", "dup/", "faces/", "library_", "thumb_size", "updates/auto")
-_PATH_SETTINGS = ("library_folder", "org/source", "org/dest")
+_SETTINGS = ("org/", "dup/", "export/", "faces/", "library_", "thumb_size", "updates/auto", "start_page")
+_PATH_SETTINGS = ("library_folder", "org/source", "org/dest", "export/folder")
 
 
 class BackupError(Exception):
@@ -214,10 +214,12 @@ def _remap(folder: str, info: Info, root: str):
                 if new not in keys:  # otherwise the backup already has data for the new path: they stay
                     yield new, k
 
-    for name, tables in (("tags.sqlite", ("photos",)), ("faces.sqlite", ("faces", "scanned"))):
+    for name, tables in (("tags.sqlite", ("photos", "album_photos")), ("faces.sqlite", ("faces", "scanned"))):
         db = sqlite3.connect(os.path.join(folder, name))
         try:
             db.execute("PRAGMA foreign_keys = ON")  # photo_tags follows photos
+            present = {t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            tables = [t for t in tables if t in present]  # albums came later than the first backups
             keys = {k for t in tables for (k,) in db.execute(f"SELECT key FROM {t}")}
             changes = list(pairs(keys))
             for t in tables:

@@ -12,7 +12,7 @@ import threading
 from typing import Iterable
 
 from ..i18n import tr
-from .fsutil import backup_db, copy_db, mark_keys_migrated, needs_key_migration, path_key
+from .fsutil import backup_db, copy_db, mark_keys_migrated, needs_key_migration, path_key, volume_present
 
 _SAMPLE = 64 * 1024
 # special tag: the heart on photos. This is the name saved in the database, whatever the language:
@@ -64,6 +64,13 @@ class TagStore:
                 PRIMARY KEY (key, tag));
             CREATE INDEX IF NOT EXISTS photo_tags_tag ON photo_tags(tag);
             CREATE INDEX IF NOT EXISTS photos_fp ON photos(fp);
+            CREATE TABLE IF NOT EXISTS albums (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+            CREATE TABLE IF NOT EXISTS album_photos (
+                album INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                key TEXT NOT NULL, fp TEXT, seq INTEGER NOT NULL,
+                PRIMARY KEY (album, key));
+            CREATE INDEX IF NOT EXISTS album_photos_key ON album_photos(key);
         """)
         self._db.commit()
         self._migrate_keys(db_path)
@@ -92,6 +99,10 @@ class TagStore:
         self._by_key: dict[str, list[int]] = {}
         for key, tag in self._db.execute("SELECT key, tag FROM photo_tags ORDER BY seq"):
             self._by_key.setdefault(key, []).append(tag)
+        self._albums: dict[int, str] = dict(self._db.execute("SELECT id, name FROM albums"))
+        self._album_keys: dict[int, list[str]] = {a: [] for a in self._albums}
+        for album, key in self._db.execute("SELECT album, key FROM album_photos ORDER BY seq"):
+            self._album_keys[album].append(key)
 
     @staticmethod
     def key(path: str) -> str:
@@ -227,9 +238,11 @@ class TagStore:
             self._db.commit()
 
     def move_tags(self, pairs: Iterable[tuple[str, str]]):
-        """Tags follow the files that are moved or renamed."""
+        """Tags and albums follow the files that are moved or renamed."""
         pairs = list(pairs)
-        self.copy_tags(pairs)
+        with self._lock:
+            self.copy_tags(pairs)
+            self.replace_in_albums(pairs)
         self.forget(src for src, dst in pairs if self.key(src) != self.key(dst))
 
     def forget(self, paths: Iterable[str]):
@@ -238,24 +251,37 @@ class TagStore:
                 k = self.key(p)
                 if self._by_key.pop(k, None) is not None:
                     self._db.execute("DELETE FROM photos WHERE key = ?", (k,))
+                if self._albums_with(k):
+                    self._db.execute("DELETE FROM album_photos WHERE key = ?", (k,))
+                    for keys in self._album_keys.values():
+                        if k in keys:
+                            keys.remove(k)
             self._db.commit()
 
-    def relink(self, existing_paths: Iterable[str]) -> int:
-        """Finds the tagged photos that no longer exist at their path by looking for their fingerprint
-        among `existing_paths`. Returns how many were linked again."""
+    def known_keys(self) -> set[str]:
+        """Photos with tags or in albums."""
         with self._lock:
-            missing = {k for k in self._by_key if not os.path.exists(k)}
+            return set(self._by_key).union(*self._album_keys.values())
+
+    def relink(self, existing_paths: Iterable[str]) -> int:
+        """Finds the photos with tags or in albums that no longer exist at their path by looking for their
+        fingerprint among `existing_paths`. Returns how many were linked again."""
+        with self._lock:
+            known = self.known_keys()
+            # those on a disconnected drive are not missing: their tags stay
+            missing = {k for k in known if not os.path.exists(k) and volume_present(k)}
             if not missing:
                 return 0
             # several identical files have the same fingerprint: keep a list for each one
             by_fp: dict[str, list[str]] = {}
-            for k, fp in self._db.execute("SELECT key, fp FROM photos WHERE fp IS NOT NULL"):
+            for k, fp in self._db.execute("SELECT key, fp FROM photos WHERE fp IS NOT NULL "
+                                          "UNION SELECT key, fp FROM album_photos WHERE fp IS NOT NULL"):
                 if k in missing:
                     by_fp.setdefault(fp, []).append(k)
             sizes = {fp.split(":", 1)[0] for fp in by_fp}
             moves = []
             for p in existing_paths:
-                if self.key(p) in self._by_key:
+                if self.key(p) in known:
                     continue
                 try:
                     if str(os.path.getsize(p)) not in sizes:
@@ -264,10 +290,120 @@ class TagStore:
                     continue
                 olds = by_fp.get(fingerprint(p) or "")
                 if olds:
-                    moves.append((olds.pop(), p))
+                    old = olds.pop()
+                    if old in missing:  # not already found (its tags and its album may have two fingerprints)
+                        missing.discard(old)
+                        moves.append((old, p))
             if moves:
                 self.move_tags(moves)
             return len(moves)
+
+    # --- albums ---------------------------------------------------------------
+    # collections of photos with a name and an order. They are here because, like tags, they belong to the
+    # photos and must follow them; the files are never moved or copied
+    def albums(self) -> list[tuple[int, str]]:
+        """(id, name) in alphabetical order."""
+        with self._lock:
+            return sorted(self._albums.items(), key=lambda a: a[1].casefold())
+
+    def album_keys(self, album: int) -> list[str]:
+        """Keys of the photos, in the order of the album."""
+        with self._lock:
+            return list(self._album_keys.get(album, ()))
+
+    def _albums_with(self, key: str) -> list[int]:
+        return [a for a, keys in self._album_keys.items() if key in keys]
+
+    def _album_named(self, name: str) -> int | None:
+        return next((a for a, n in self._albums.items() if n.casefold() == name.casefold()), None)
+
+    def create_album(self, name: str) -> int | None:
+        """Id of the new album; None if the name is empty or already used."""
+        name = clean_name(name)
+        with self._lock:
+            if not name or self._album_named(name) is not None:
+                return None
+            album = self._db.execute("INSERT INTO albums(name) VALUES (?)", (name,)).lastrowid
+            self._db.commit()
+            self._albums[album], self._album_keys[album] = name, []
+            return album
+
+    def rename_album(self, album: int, name: str) -> bool:
+        """False if the name is empty or belongs to another album."""
+        name = clean_name(name)
+        with self._lock:
+            if not name or album not in self._albums or self._album_named(name) not in (None, album):
+                return False
+            self._db.execute("UPDATE albums SET name = ? WHERE id = ?", (name, album))
+            self._db.commit()
+            self._albums[album] = name
+            return True
+
+    def delete_album(self, album: int):
+        with self._lock:
+            self._db.execute("DELETE FROM albums WHERE id = ?", (album,))
+            self._db.commit()
+            self._albums.pop(album, None)
+            self._album_keys.pop(album, None)
+
+    def add_to_album(self, album: int, paths: Iterable[str]) -> int:
+        """Adds the photos at the end, in the given order. Returns how many were not there yet."""
+        with self._lock:
+            keys = self._album_keys.get(album)
+            if keys is None:
+                return 0
+            present, before = set(keys), len(keys)
+            seq = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM album_photos WHERE album = ?",
+                                   (album,)).fetchone()[0]
+            for p in paths:
+                k = self.key(p)
+                if k not in present:
+                    seq += 1
+                    self._db.execute("INSERT INTO album_photos VALUES (?, ?, ?, ?)", (album, k, fingerprint(p), seq))
+                    present.add(k)
+                    keys.append(k)
+            self._db.commit()
+            return len(keys) - before
+
+    def remove_from_album(self, album: int, paths: Iterable[str]):
+        with self._lock:
+            gone = {self.key(p) for p in paths}
+            self._db.executemany("DELETE FROM album_photos WHERE album = ? AND key = ?", [(album, k) for k in gone])
+            self._db.commit()
+            self._album_keys[album] = [k for k in self._album_keys.get(album, ()) if k not in gone]
+
+    def order_album(self, album: int, paths: Iterable[str]):
+        """New order. The photos of the album that are not in `paths` (e.g. on a disconnected drive) go last."""
+        with self._lock:
+            old = self._album_keys.get(album, [])
+            present = set(old)
+            first = [k for k in dict.fromkeys(self.key(p) for p in paths) if k in present]
+            done = set(first)
+            keys = first + [k for k in old if k not in done]
+            self._db.executemany("UPDATE album_photos SET seq = ? WHERE album = ? AND key = ?",
+                                 [(i, album, k) for i, k in enumerate(keys, 1)])
+            self._db.commit()
+            self._album_keys[album] = keys
+
+    def replace_in_albums(self, pairs: Iterable[tuple[str, str]]):
+        """In the albums the second photo of each pair takes the place of the first one."""
+        with self._lock:
+            for src, dst in pairs:
+                a, b = self.key(src), self.key(dst)
+                if a == b:
+                    continue
+                albums = self._albums_with(a)
+                fp = fingerprint(dst) if albums else None
+                for album in albums:
+                    keys = self._album_keys[album]
+                    if b in keys:
+                        self._db.execute("DELETE FROM album_photos WHERE album = ? AND key = ?", (album, a))
+                        keys.remove(a)
+                    else:
+                        self._db.execute("UPDATE album_photos SET key = ?, fp = COALESCE(?, fp) "
+                                         "WHERE album = ? AND key = ?", (b, fp, album, a))
+                        keys[keys.index(a)] = b
+            self._db.commit()
 
     # --- undo ---------------------------------------------------------------
     def links(self) -> dict[tuple[str, str], tuple[int, str | None]]:
@@ -302,6 +438,7 @@ class TagStore:
                 fp = fingerprint(p)
                 if fp:
                     self._db.execute("UPDATE photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
+                    self._db.execute("UPDATE album_photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
             self._db.commit()
 
     def copy_to(self, path: str):

@@ -55,7 +55,7 @@ class BackupService(QObject):
         return last
 
     def is_empty(self) -> bool:
-        return not self.tags.has_tags() and not self.faces.store.stats()[0]
+        return not self.tags.has_tags() and not self.tags.albums() and not self.faces.store.stats()[0]
 
     def due(self) -> bool:
         # with nothing to save (e.g. data lost) an automatic backup would only push out the good ones

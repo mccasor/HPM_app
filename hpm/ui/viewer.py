@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -16,7 +16,7 @@ from ..core.media import format_date
 from ..core.rotate import RotateError, can_rotate
 from ..core.rotate import rotate as rotate_file
 from ..core.tags import FAVORITE
-from .icons import heart_icon, rotate_icon
+from .icons import heart_icon, play_icon, rotate_icon
 from .tag_drawer import TagDrawer
 from .widgets import ElidedLabel, run_modal
 
@@ -184,6 +184,9 @@ class ImageCanvas(QWidget):
 
 
 class VideoPanel(QWidget):
+    ended = Signal()
+    failed = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -203,6 +206,9 @@ class VideoPanel(QWidget):
         self.player.durationChanged.connect(lambda d: self.slider.setRange(0, d))
         self.player.positionChanged.connect(self._on_pos)
         self.player.playbackStateChanged.connect(self._on_state)
+        self.player.mediaStatusChanged.connect(
+            lambda s: s == QMediaPlayer.MediaStatus.EndOfMedia and self.ended.emit())
+        self.player.errorOccurred.connect(lambda *_: self.failed.emit())
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 6, 12, 6)
         bar.addWidget(self.play_btn)
@@ -211,7 +217,9 @@ class VideoPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.video, 1)
-        lay.addLayout(bar)
+        self.bar = QWidget()
+        self.bar.setLayout(bar)
+        lay.addWidget(self.bar)
 
     @staticmethod
     def _fmt(ms: int) -> str:
@@ -245,8 +253,10 @@ class VideoPanel(QWidget):
 
 class Viewer(QDialog):
     drawer_open = False  # the tag panel stays as it was left, on the next photo too
+    SLIDE_MS = 5000
 
-    def __init__(self, entries: list[Entry], index: int, provider=None, parent=None, tags=None):
+    def __init__(self, entries: list[Entry], index: int, provider=None, parent=None, tags=None,
+                 slideshow: bool = False):
         super().__init__(parent)
         self.tags = tags
         self.setObjectName("viewer")
@@ -282,6 +292,13 @@ class Viewer(QDialog):
             b.setFixedSize(28, 28)
         prev_b.clicked.connect(lambda: self.step(-1))
         next_b.clicked.connect(lambda: self.step(1))
+        play_b = QPushButton()
+        play_b.setObjectName("iconBtn")
+        play_b.setFixedSize(28, 28)
+        play_b.setIcon(play_icon())
+        play_b.setIconSize(QSize(16, 16))
+        play_b.setToolTip(tr("Slideshow (S)"))
+        play_b.clicked.connect(self.start_slideshow)
         reveal = QPushButton(tr("Show in folder"))
         reveal.clicked.connect(lambda: reveal_in_file_manager(self.current.path))
         open_b = QPushButton(tr("Open with…"))
@@ -309,11 +326,11 @@ class Viewer(QDialog):
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(8)
-        for b in (prev_b, next_b, self.fav_b, self.rot_l, self.rot_r, reveal, open_b):
+        for b in (prev_b, next_b, play_b, self.fav_b, self.rot_l, self.rot_r, reveal, open_b):
             # no focus: arrows, Space and T stay with the viewer's shortcuts, no button “steals” them
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
-        top_w = QWidget()
+        self.bar = top_w = QWidget()
         top_w.setObjectName("viewerBar")
         top_w.setLayout(top)
 
@@ -339,13 +356,83 @@ class Viewer(QDialog):
                         (Qt.Key.Key_Home, lambda: self.go(0)),
                         (Qt.Key.Key_End, lambda: self.go(len(self.entries) - 1)),
                         (Qt.Key.Key_Space, self._space), (Qt.Key.Key_F, self._toggle_full),
+                        (Qt.Key.Key_S, self.start_slideshow),
                         (Qt.Key.Key_T, self.edit_tags), (Qt.Key.Key_Period, self.toggle_favorite),
                         ("Ctrl+R", lambda: self.rotate(False)), ("Ctrl+Alt+R", lambda: self.rotate(True))):
             QShortcut(QKeySequence(key), self, activated=fn)
+        # slideshow: only the photo with its date, and the next one after a few seconds
+        self.slideshow = False
+        self._paused = False
+        self._only_slides = False  # opened for the slideshow: when it ends, the viewer closes
+        self._next_slide = QTimer(self, singleShot=True, interval=self.SLIDE_MS)
+        self._next_slide.timeout.connect(self._advance)
+        self.caption = QLabel(self)
+        self.caption.setObjectName("slideCaption")
+        self.caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.caption.hide()
         self.resize(1200, 800)
         if tags is not None:
             tags.changed.connect(self._update_title)
-        self.go(index)
+        if slideshow:
+            self._only_slides = True
+            self.index = index
+            self.start_slideshow()
+        else:
+            self.go(index)
+
+    # --- slideshow -----------------------------------------------------------
+    def start_slideshow(self):
+        if self.slideshow or not self.entries:
+            return
+        self.slideshow, self._paused = True, False
+        self.bar.hide()
+        self.drawer.hide()
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.caption.show()
+        # not showFullScreen: opened for the slideshow, the window is not on screen yet
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
+        self.go(self.index)
+
+    def stop_slideshow(self):
+        self._next_slide.stop()
+        self.slideshow = False
+        self.unsetCursor()
+        self.caption.hide()
+        self.bar.show()
+        self.drawer.setVisible(self.tags is not None)
+        if self.video:
+            self.video.bar.show()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
+
+    def _advance(self):
+        if self.slideshow and not self._paused:
+            self.go((self.index + 1) % len(self.entries))  # after the last one it starts again
+
+    def _slide_shown(self, playing_video: bool):
+        """The time starts again at every photo; a video is left to finish."""
+        self._next_slide.stop()
+        if self.slideshow and not self._paused and not playing_video:
+            self._next_slide.start()
+        self._place_caption()
+
+    def _pause_slideshow(self):
+        self._paused = not self._paused
+        playing = self.video is not None and self.stack.currentWidget() is self.video
+        if playing:
+            self.video.toggle()
+        self._slide_shown(playing)
+
+    def _place_caption(self):
+        if not self.slideshow:
+            return
+        self.caption.setText(format_date(self.current.date) + (f"   ·   {tr('Paused')}" if self._paused else ""))
+        self.caption.adjustSize()
+        self.caption.move(24, self.height() - self.caption.height() - 24)
+        self.caption.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_caption()
 
     @property
     def current(self) -> Entry:
@@ -359,7 +446,9 @@ class Viewer(QDialog):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
     def _space(self):
-        if self.video and self.stack.currentWidget() is self.video:
+        if self.slideshow:
+            self._pause_slideshow()
+        elif self.video and self.stack.currentWidget() is self.video:
             self.video.toggle()
         else:
             self.step(1)
@@ -382,14 +471,20 @@ class Viewer(QDialog):
                 try:
                     self.video = VideoPanel()
                     self.stack.addWidget(self.video)
+                    self.video.ended.connect(self._advance)
+                    self.video.failed.connect(lambda: self._slide_shown(False))
                 except Exception:
                     self.video = None
             if self.video:
                 self.stack.setCurrentWidget(self.video)
+                self.video.bar.setVisible(not self.slideshow)
+                self._paused = False
+                self._slide_shown(True)
                 self.video.play(e.path)
                 return
             self.stack.setCurrentWidget(self.canvas)
             self.canvas.set_image(QImage(), tr("Video playback not available: use “Open with…”"))
+            self._slide_shown(False)
             return
         self.stack.setCurrentWidget(self.canvas)
         near = [self.entries[j] for j in (self.index, self.index + 1, self.index - 1) if 0 <= j < len(self.entries)]
@@ -405,6 +500,7 @@ class Viewer(QDialog):
                 self.relay.pending.add(n.path)
                 QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay, self.screen_side),
                                                    1 if n is e else 0)
+        self._slide_shown(False)
 
     def toggle_favorite(self):
         if self.tags is None or not self.entries:
@@ -484,6 +580,13 @@ class Viewer(QDialog):
 
     def keyPressEvent(self, e):
         # as on macOS: Esc in full screen only leaves full screen
+        if e.key() == Qt.Key.Key_Escape and self.slideshow:
+            if self._only_slides:
+                self.reject()
+            else:
+                self.stop_slideshow()
+            e.accept()
+            return
         if e.key() == Qt.Key.Key_Escape and self.isFullScreen():
             self.showNormal()
             e.accept()
@@ -493,11 +596,13 @@ class Viewer(QDialog):
     def done(self, r):
         # Esc goes through reject()/done() and not closeEvent: the video must be stopped here
         self.relay.wanted = set()
+        self._next_slide.stop()
         if self.video:
             self.video.stop()
         super().done(r)
 
     def closeEvent(self, e):
+        self._next_slide.stop()
         if self.video:
             self.video.stop()
         super().closeEvent(e)

@@ -68,11 +68,18 @@ class SettingsDialog(QDialog):
         for code, name in LANGUAGES.items():
             self.lang.addItem(name, code)
         self.lang.setCurrentIndex(self.lang.findData(language()))
+        self.start = QComboBox()
+        for name, page in ((tr("Home"), "home"), (tr("Library"), "library")):
+            self.start.addItem(name, page)
+        self.start.setCurrentIndex(max(0, self.start.findData(self.settings.value("start_page", "home"))))
+        self.start.currentIndexChanged.connect(
+            lambda _: self.settings.setValue("start_page", self.start.currentData()))
         w = QWidget()
         form = QFormLayout(w)
         form.setContentsMargins(0, 0, 0, 0)
         form.addRow(tr("Language"), self.lang)
         form.addRow("", _hint(tr("If you change it, the window is reopened when you close the settings.")))
+        form.addRow(tr("Page shown at startup"), self.start)
         return w
 
     def _updates(self) -> QWidget:
@@ -109,8 +116,8 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        lay.addWidget(_hint(tr("Saves tags, Favorites, people, faces and settings in a single file. The photos are "
-                               "not included.")))
+        lay.addWidget(_hint(tr("Saves tags, Favorites, albums, people, faces and settings in a single file. The photos "
+                               "are not included.")))
         row = QHBoxLayout()
         row.addWidget(QLabel(tr("Backup folder:")))
         row.addWidget(self.folder, 1)

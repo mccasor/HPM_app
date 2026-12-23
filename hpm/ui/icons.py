@@ -93,6 +93,41 @@ def tag_icon() -> QIcon:
     return _icon(draw, colors=((QIcon.Mode.Normal, "#e0b450"), (QIcon.Mode.Selected, "#ffe3a3")))
 
 
+def home_icon() -> QIcon:
+    def draw(p, u, _c):
+        path = QPainterPath(QPointF(3.5 * u, 11.5 * u))
+        path.lineTo(12 * u, 4 * u)
+        path.lineTo(20.5 * u, 11.5 * u)
+        p.drawPath(path)
+        walls = QPainterPath(QPointF(6 * u, 9.8 * u))
+        walls.lineTo(6 * u, 20 * u)
+        walls.lineTo(18 * u, 20 * u)
+        walls.lineTo(18 * u, 9.8 * u)
+        p.drawPath(walls)
+        p.drawLine(QPointF(12 * u, 20 * u), QPointF(12 * u, 15 * u))
+    return _icon(draw)
+
+
+def album_icon() -> QIcon:
+    """A photo with the edge of two more behind it."""
+    def draw(p, u, c):
+        _photo(p, u, c, QRectF(3 * u, 9 * u, 18 * u, 11.5 * u))
+        p.drawLine(QPointF(5 * u, 6.3 * u), QPointF(19 * u, 6.3 * u))
+        p.drawLine(QPointF(7 * u, 3.6 * u), QPointF(17 * u, 3.6 * u))
+    return _icon(draw)
+
+
+def play_icon() -> QIcon:
+    def draw(p, u, color):
+        p.setBrush(QColor(color))
+        path = QPainterPath(QPointF(7.5 * u, 5 * u))
+        path.lineTo(19 * u, 12 * u)
+        path.lineTo(7.5 * u, 19 * u)
+        path.closeSubpath()
+        p.drawPath(path)
+    return _icon(draw)
+
+
 def duplicates_icon() -> QIcon:
     """Two overlapping photos."""
     def draw(p, u, _c):

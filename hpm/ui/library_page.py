@@ -1,4 +1,4 @@
-"""Library page: Folders, All photos, By date and Tags modes."""
+"""Library page: Folders, All photos, By date, Tags and Albums modes."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
-                               QPushButton, QSlider, QSplitter, QStackedWidget, QToolButton,
+                               QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..i18n import tr, trn
@@ -18,9 +18,10 @@ from ..core.library import DateCache, Entry, changes_since, group_by_month, scan
 from ..core.media import month_name
 from ..core.tags import FAVORITE, tag_label, typed_name
 from ..core.private import is_private, make_private, make_public, private_dir
+from .export_dialog import Exporter
 from .grid import FolderItem, MediaGrid
-from .icons import heart_icon, large_photo_icon, people_icon, small_photo_icon, tag_icon
-from .tags_ui import TagDialog, Tags
+from .icons import album_icon, heart_icon, large_photo_icon, people_icon, small_photo_icon, tag_icon
+from .tags_ui import FlowLayout, TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, file_events, open_with_default_app, reveal_in_file_manager
@@ -185,6 +186,7 @@ class LibraryPage(QWidget):
     deleted = Signal(list)  # files moved to the trash
     moved = Signal(list)    # [(from, to)]: files moved into or out of “private”
     analyze_requested = Signal(list)  # new photos in which to look for faces
+    changed = Signal()      # the photos shown, or whether there is a library, have changed
 
     def __init__(self, cache_dir: str, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
@@ -202,6 +204,10 @@ class LibraryPage(QWidget):
         self.changes: tuple[list[str], list[str]] = ([], [])  # files new and missing since the last opening
         self._quiet = False    # the next read doesn't report changed files (HPM moved them)
         self.task: Task | None = None
+        self.exporter = Exporter(settings, self)
+        self.exporter.status.connect(self.status)
+        self.exporter.done.connect(self._exported)
+        self._by_key: dict[str, Entry] | None = None  # public photos by key, made when needed
 
         # top bar
         self.root_label = ElidedLabel(tr("No folder chosen"))
@@ -212,7 +218,8 @@ class LibraryPage(QWidget):
         self.refresh_btn = QPushButton(tr("Refresh"))
         self.refresh_btn.clicked.connect(lambda: self.refresh())
         self.mode_group = QButtonGroup(self)
-        for i, name in enumerate((tr("Folders"), tr("All photos"), tr("By date"), tr("Tags"))):
+        for i, name in enumerate((tr("Folders"), tr("All photos"), tr("By date"), tr("Tags"),
+                                  tr("Albums"))):
             b = QToolButton()
             b.setText(name)
             b.setCheckable(True)
@@ -223,7 +230,8 @@ class LibraryPage(QWidget):
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(90, 400)
         self.zoom.setValue(int(settings.value("thumb_size", 180)))
-        self.zoom.setFixedWidth(130)
+        self.zoom.setMinimumWidth(50)  # narrower in small windows
+        self.zoom.setMaximumWidth(130)
         self.zoom.setToolTip(tr("Thumbnail size"))
         self.zoom.valueChanged.connect(self._on_zoom)
         self.trash_btn = QToolButton()
@@ -262,7 +270,7 @@ class LibraryPage(QWidget):
             lbl.setPixmap(icon.pixmap(QSize(18, 18)))
             lbl.setToolTip(tip)
             if pos:
-                bar.addWidget(self.zoom)
+                bar.addWidget(self.zoom, 1)
             bar.addWidget(lbl)
         bar.addSpacing(8)
         bar.addWidget(self.trash_btn)
@@ -333,6 +341,7 @@ class LibraryPage(QWidget):
         tsplit.setStretchFactor(1, 1)
         tsplit.setSizes([240, 900])
         tags.changed.connect(self._fill_tags)
+        tags.changed.connect(self._fill_albums)
         file_events.changed.connect(self._file_changed)
 
         self.empty = QLabel(tr("Choose a folder to see your photos"))
@@ -340,7 +349,7 @@ class LibraryPage(QWidget):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.stack = QStackedWidget()
-        for w in (up, self.all_grid, split, tsplit, self.empty):
+        for w in (up, self.all_grid, split, tsplit, self._make_albums_view(), self.empty):
             self.stack.addWidget(w)
 
         lay = QVBoxLayout(self)
@@ -416,9 +425,16 @@ class LibraryPage(QWidget):
         fav_b.setIcon(heart_icon())
         fav_b.setToolTip(tr("Adds the photos to Favorites, or removes them if they already are (.)"))
         fav_b.clicked.connect(lambda: self.toggle_favorite())
+        self.album_b = QPushButton(tr("Album…"))
+        self.album_b.setToolTip(tr("Adds the photos to an album"))
+        self.album_b.clicked.connect(lambda: self._album_menu(self.current_grid()).exec(
+            self.album_b.mapToGlobal(self.album_b.rect().bottomLeft())))
+        export_b = QPushButton(tr("Export…"))
+        export_b.setToolTip(tr("Creates copies in a folder, also smaller or in another format"))
+        export_b.clicked.connect(lambda: self.export_selected())
         self.private_b = QPushButton(tr("Move to private"))
         self.private_b.setToolTip(tr("Moves the photos to the “private” folder: they won't appear in All photos, "
-                                     "By date and Tags. You only see them by opening the folder in Folders."))
+                                     "By date, Tags and Albums. You only see them by opening the folder in Folders."))
         self.private_b.clicked.connect(lambda: self.toggle_private())
         trash_b = QPushButton(tr("Move to the trash…  ({key})", key=del_key()))
         trash_b.setObjectName("danger")
@@ -429,10 +445,16 @@ class LibraryPage(QWidget):
         l.setContentsMargins(16, 6, 16, 6)
         l.addWidget(self.sel_count)
         l.addSpacing(8)
-        for b in (open_b, fav_b, tag_b, self.private_b, trash_b):
+        buttons = QWidget()  # in small windows they wrap
+        buttons.setObjectName("selectionButtons")
+        flow = FlowLayout(buttons)
+        for b in (open_b, fav_b, tag_b, self.album_b, export_b, self.private_b, trash_b):
             b.setProperty("compact", True)
-            l.addWidget(b)
-        l.addStretch(1)
+            flow.addWidget(b)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        policy.setHeightForWidth(True)
+        buttons.setSizePolicy(policy)
+        l.addWidget(buttons, 1)
         clear_b.setProperty("compact", True)
         l.addWidget(clear_b)
         self.sel_bar.hide()
@@ -472,7 +494,7 @@ class LibraryPage(QWidget):
                          trn(n, "1 photo removed from Favorites", "{n} photos removed from Favorites"))
 
     def _grids(self):
-        return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid)
+        return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid, self.album_grid)
 
     def current_grid(self) -> MediaGrid:
         return self._grids()[max(0, self.mode_group.checkedId())]
@@ -486,7 +508,7 @@ class LibraryPage(QWidget):
         run_modal(TagDialog(self.tags, paths, self.window()))
 
     def _update_trash(self):
-        n = len(self.current_grid().selected_entries()) if self.stack.currentIndex() < 4 else 0
+        n = 0 if self.stack.currentWidget() is self.empty else len(self.current_grid().selected_entries())
         self.trash_btn.setEnabled(n > 0)
         total = len(self.current_grid().model_.entries())
         if n:
@@ -495,10 +517,12 @@ class LibraryPage(QWidget):
             self.private_b.setText(tr("Remove from private") if back else tr("Move to private"))
         self.sel_count.setText(trn(n, "{n} item selected of {total}", "{n} items selected of {total}", total=total))
         self.sel_bar.setVisible(n > 0)
+        self.album_remove_b.setEnabled(n > 0)
 
     def _update_view_count(self):
         """How many photos and videos (and folders) the current view shows."""
-        if self.stack.currentIndex() >= 4 or not self.root or \
+        if self.stack.currentWidget() is self.empty or not self.root or \
+                (self.stack.currentIndex() == 4 and self.current_album() is None) or \
                 (self.stack.currentIndex() == 3 and not self._selected_tags() and not self.tag_grid.model_.items):
             self.view_count.setText("")
             return
@@ -600,8 +624,9 @@ class LibraryPage(QWidget):
             rows[g] = cur - above if cur >= 0 else -1
         self.entries = [e for e in self.entries if e.path not in gone]
         self.public = [e for e in self.public if e.path not in gone]
+        self._by_key = None
         self.index = FolderIndex(self.root, self.entries)
-        for g in (self.all_grid, self.date_grid, self.tag_grid):
+        for g in (self.all_grid, self.date_grid, self.tag_grid, self.album_grid):
             g.model_.remove_paths(gone)
             if rows[g] >= 0:
                 self._select_row(g, rows[g])
@@ -615,6 +640,7 @@ class LibraryPage(QWidget):
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._update_trash()
+        self.changed.emit()
 
     @staticmethod
     def _select_row(grid: MediaGrid, row: int):
@@ -645,13 +671,15 @@ class LibraryPage(QWidget):
         new = Entry(path, old.date, mtime)
         self.entries = [new if e.path == path else e for e in self.entries]
         self.public = [new if e.path == path else e for e in self.public]
+        self._by_key = None
         self.index = FolderIndex(self.root, self.entries)
-        for g in (self.all_grid, self.date_grid, self.tag_grid):
+        for g in (self.all_grid, self.date_grid, self.tag_grid, self.album_grid):
             g.model_.replace_entries({path: new})
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value()
         self.folder_grid.model_.set_items(self.index.items_in(self.folder))
         bar.setValue(pos)
+        self.changed.emit()
 
     def _on_zoom(self, v: int):
         self.settings.setValue("thumb_size", v)
@@ -679,6 +707,7 @@ class LibraryPage(QWidget):
             self.root_label.setText(root)
             self.empty.setText(tr("The library folder can't be reached.\nIf it's on an external or network "
                                   "drive, connect it and press “Refresh”.\nTags and faces are kept."))
+            self.changed.emit()
         self._sync_controls()
 
     def load(self, root: str, quiet: bool = False):
@@ -726,6 +755,8 @@ class LibraryPage(QWidget):
         task.finished.connect(lambda entries, t=task: self._on_loaded(t, root, entries))
         task.failed.connect(lambda msg, t=task: t is self.task and self._load_failed(root, msg))
         self.task = task.start()
+        if self.index is None:
+            self.changed.emit()
 
     def _load_failed(self, root: str, msg: str):
         self.task = None
@@ -737,6 +768,7 @@ class LibraryPage(QWidget):
         self.status.emit(tr("Error: {error}", error=msg))
         if self.index is None:
             self.empty.setText(tr("The folder can't be read. Choose another one."))
+            self.changed.emit()
 
     def _on_progress(self, _phase, done, total):
         self.progress.setRange(0, max(1, total))
@@ -782,6 +814,7 @@ class LibraryPage(QWidget):
     def _set_entries(self, entries: list[Entry]):
         self.entries = entries
         self.public = [e for e in entries if not is_private(e.path, self.root)]
+        self._by_key = None
         self.index = FolderIndex(self.root, entries)
         videos = sum(1 for e in self.public if e.is_video)
         self.status.emit(tr("{photos} photos and {videos} videos", photos=len(self.public) - videos, videos=videos))
@@ -797,8 +830,10 @@ class LibraryPage(QWidget):
         cur = self.tree.currentItem()
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._fill_tags()
+        self._fill_albums()
         self.set_mode(self.mode_group.checkedId())
         self._sync_controls()
+        self.changed.emit()
 
     def set_mode(self, mode: int):
         self.settings.setValue("library_mode", mode)
@@ -990,6 +1025,229 @@ class LibraryPage(QWidget):
                 == QMessageBox.StandardButton.Yes:
             self.tags.delete(name)
 
+    def show_favorites(self):
+        self.mode_group.button(3).setChecked(True)
+        self.set_mode(3)
+        for i in range(self.tag_list.count()):
+            it = self.tag_list.item(i)
+            it.setSelected(it.data(Qt.ItemDataRole.UserRole) == FAVORITE)
+
+    # --- Albums ----------------------------------------------------------
+    def _make_albums_view(self) -> QWidget:
+        self.album_list = QListWidget()
+        self.album_list.setObjectName("tagList")
+        self.album_list.setIconSize(QSize(16, 16))
+        self.album_list.currentItemChanged.connect(lambda *_: self._show_album())
+        self.album_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.album_list.customContextMenuRequested.connect(self._album_list_menu)
+        new_b, rename_b, delete_b = (QPushButton(t) for t in (tr("New album…"), tr("Rename…"), tr("Delete…")))
+        new_b.clicked.connect(lambda: self.new_album())
+        rename_b.clicked.connect(self._rename_album)
+        delete_b.clicked.connect(self._delete_album)
+        btns = QHBoxLayout()
+        btns.addWidget(rename_b)
+        btns.addWidget(delete_b)
+        hint = QLabel(tr("An album is a list of photos: the files stay in their folders. To add photos, select them "
+                         "anywhere in the Library and choose “Album…”. Drag them to change their order."))
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        left = QWidget()
+        left.setObjectName("tagSide")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(8, 8, 8, 8)
+        ll.addWidget(new_b)
+        ll.addWidget(self.album_list, 1)
+        ll.addLayout(btns)
+        ll.addWidget(hint)
+
+        self.album_header = ElidedLabel(mode=Qt.TextElideMode.ElideRight)
+        self.album_header.setObjectName("tagHeader")
+        self.album_remove_b = QPushButton(tr("Remove from the album"))
+        self.album_remove_b.setToolTip(tr("The photos stay in the library"))
+        self.album_remove_b.clicked.connect(self._remove_from_album)
+        self.album_sort_b = QPushButton(tr("Sort by date"))
+        self.album_sort_b.clicked.connect(self._sort_album)
+        self.album_export_b = QPushButton(tr("Export album…"))
+        self.album_export_b.clicked.connect(self._export_album)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 16, 0)
+        top.setSpacing(8)
+        top.addWidget(self.album_header, 1)
+        for b in (self.album_remove_b, self.album_sort_b, self.album_export_b):
+            b.setProperty("compact", True)
+            top.addWidget(b)
+        self.album_grid = self._make_grid(False)
+        self.album_grid.enable_reorder()
+        self.album_grid.dropped.connect(self._drop_in_album)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        rl.addLayout(top)
+        rl.addWidget(self.album_grid, 1)
+        split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        split.setSizes([240, 900])
+        return split
+
+    def current_album(self) -> int | None:
+        it = self.album_list.currentItem()
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def album_entries(self, album: int) -> list[Entry]:
+        """Photos of the album in its order; the private ones and those of other libraries are not shown."""
+        if self._by_key is None:
+            self._by_key = {self.tags.key(e.path): e for e in self.public}
+        return [self._by_key[k] for k in self.tags.album_keys(album) if k in self._by_key]
+
+    def _fill_albums(self, select: int | None = None):
+        select = self.current_album() if select is None else select
+        self.album_list.blockSignals(True)
+        self.album_list.clear()
+        for album, name in self.tags.albums():
+            it = QListWidgetItem(album_icon(), f"{name}   ({len(self.album_entries(album))})")
+            it.setData(Qt.ItemDataRole.UserRole, album)
+            self.album_list.addItem(it)
+            if album == select:
+                self.album_list.setCurrentItem(it)
+        if self.album_list.currentItem() is None and self.album_list.count():
+            self.album_list.setCurrentRow(0)
+        self.album_list.blockSignals(False)
+        self._show_album()
+
+    def _show_album(self):
+        album = self.current_album()
+        items = self.album_entries(album) if album is not None else []
+        if album is None:
+            self.album_header.setText(tr("No albums yet"))
+        else:
+            text = f"{dict(self.tags.albums())[album]} · {photo_count(len(items))}"
+            away = len(self.tags.album_keys(album)) - len(items)
+            if away:
+                text += "   —   " + trn(away, "1 is not in this library, or is private",
+                                        "{n} are not in this library, or are private")
+            self.album_header.setText(text)
+        self.album_sort_b.setEnabled(len(items) > 1)
+        self.album_export_b.setEnabled(bool(items))
+        grid = self.album_grid
+        old = grid.model_.entries()
+        if old == items:
+            return
+        if album == getattr(self, "_album_shown", None):  # same album with other photos: the view doesn't move
+            pos = grid.verticalScrollBar().value()
+            grid.model_.set_items(items)
+            grid.doItemsLayout()
+            grid.verticalScrollBar().setValue(pos)
+        else:
+            grid.set_items(items)
+        self._album_shown = album
+
+    def _ask_album_name(self, title: str, text: str = "") -> str:
+        name, ok = QInputDialog.getText(self, title, tr("Name of the album:"), text=text)
+        return " ".join(name.split()) if ok else ""
+
+    def _album_exists(self, name: str):
+        QMessageBox.information(self, tr("Albums"), tr("There is already an album called “{name}”.", name=name))
+
+    def new_album(self, entries: list[Entry] = ()):
+        name = self._ask_album_name(tr("New album"))
+        if not name:
+            return
+        album = self.tags.create_album(name)
+        if album is None:
+            self._album_exists(name)
+            return
+        if entries:
+            self.add_to_album(album, entries)
+        self._fill_albums(select=album)
+
+    def add_to_album(self, album: int, entries: list[Entry]):
+        # in chronological order: grids show the most recent first
+        paths = [e.path for e in sorted(entries, key=lambda e: (e.date, e.name))]
+        n, name = self.tags.add_to_album(album, paths), dict(self.tags.albums())[album]
+        self.status.emit(trn(n, "1 photo added to “{name}”", "{n} photos added to “{name}”", name=name) if n else
+                         tr("The photos were already in “{name}”", name=name))
+
+    def _album_menu(self, grid: MediaGrid, title: str = "") -> QMenu:
+        entries = [e for e in grid.selected_entries()]
+        menu = QMenu(title, self)
+        for album, name in self.tags.albums():
+            menu.addAction(album_icon(), name.replace("&", "&&"),
+                           lambda album=album: self.add_to_album(album, entries))
+        if self.tags.albums():
+            menu.addSeparator()
+        menu.addAction(tr("New album…"), lambda: self.new_album(entries))
+        return menu
+
+    def _album_list_menu(self, pos):
+        it = self.album_list.itemAt(pos)
+        if it is None:
+            return
+        self.album_list.setCurrentItem(it)
+        menu = QMenu(self)
+        export_a = menu.addAction(tr("Export album…"), self._export_album)
+        export_a.setEnabled(self.album_export_b.isEnabled())
+        menu.addAction(tr("Rename…"), self._rename_album)
+        menu.addAction(tr("Delete…"), self._delete_album)
+        menu.exec(self.album_list.viewport().mapToGlobal(pos))
+
+    def _rename_album(self):
+        album = self.current_album()
+        if album is None:
+            return
+        name = self._ask_album_name(tr("Rename album"), dict(self.tags.albums())[album])
+        if name and not self.tags.rename_album(album, name):
+            self._album_exists(name)
+
+    def _delete_album(self):
+        album = self.current_album()
+        if album is None:
+            return
+        if QMessageBox.question(self, tr("Delete the album?"),
+                                tr("Delete the album “{name}”?\nThe photos are not touched.",
+                                   name=dict(self.tags.albums())[album])) == QMessageBox.StandardButton.Yes:
+            self.tags.delete_album(album)
+
+    def _remove_from_album(self):
+        album, sel = self.current_album(), self.album_grid.selected_entries()
+        if album is not None and sel:
+            self.tags.remove_from_album(album, [e.path for e in sel])
+            self.status.emit(trn(len(sel), "1 photo removed from the album", "{n} photos removed from the album"))
+
+    def _sort_album(self):
+        album = self.current_album()
+        if album is not None:
+            entries = sorted(self.album_entries(album), key=lambda e: (e.date, e.name))
+            self.tags.order_album(album, [e.path for e in entries])
+
+    def _drop_in_album(self, row: int):
+        """The selected photos go before the one in position `row`."""
+        album = self.current_album()
+        moved = {e.path for e in self.album_grid.selected_entries()}
+        if album is None or not moved:
+            return
+        items = self.album_grid.model_.entries()
+        order = [e for e in items[:row] if e.path not in moved] + [e for e in items if e.path in moved] + \
+            [e for e in items[row:] if e.path not in moved]
+        self.tags.order_album(album, [e.path for e in order])
+
+    def _export_album(self):
+        album = self.current_album()
+        if album is not None:
+            self.exporter.start(self.album_entries(album), album=dict(self.tags.albums())[album])
+
+    # --- export ----------------------------------------------------------
+    def export_selected(self, grid: MediaGrid | None = None):
+        sel = {e.path for e in (grid or self.current_grid()).selected_entries()}
+        # in the order in which they are seen, not in the one in which they were selected
+        self.exporter.start([e for e in (grid or self.current_grid()).model_.entries() if e.path in sel])
+
+    def _exported(self, path: str):
+        if self.root and inside(path, self.root):  # copies made by HPM: not reported as new
+            self.load(self.root, quiet=True)
+
     # --- opening and menus -----------------------------------------------
     def _activate(self, grid: MediaGrid, it):
         if isinstance(it, FolderItem):
@@ -1021,6 +1279,10 @@ class LibraryPage(QWidget):
                            lambda: self.toggle_favorite(grid))
             menu.addAction(tr("Tags…  (T)") if n == 1 else tr("Tags of {n} photos…  (T)", n=n),
                            lambda: self.edit_selected_tags(grid))
+            menu.addMenu(self._album_menu(grid, tr("Add to album")))
+            if grid is self.album_grid:
+                menu.addAction(tr("Remove from the album"), self._remove_from_album)
+            menu.addAction(tr("Export…"), lambda: self.export_selected(grid))
             menu.addSeparator()
             menu.addAction(tr("Open with the default app"), lambda: open_with_default_app(path))
             back = all(is_private(e.path, self.root) for e in grid.selected_entries())

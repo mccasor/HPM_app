@@ -172,7 +172,7 @@ def window(qapp, tmp_path, monkeypatch):
     w = app.MainWindow()
     w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     w.show()
-    w.nav.setCurrentRow(1)
+    w.show_page(w.organize)
     yield w
     w.close()
 
