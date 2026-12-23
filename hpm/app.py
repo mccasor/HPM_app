@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
 from . import __version__
 from .i18n import LANGUAGES, language, set_language, tr
 from .core.fsutil import inside
+from .ui.duplicates_page import DuplicatesPage
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
-from .ui.icons import library_icon, organize_icon, people_icon
+from .ui.icons import duplicates_icon, library_icon, organize_icon, people_icon
 from .ui.style import Style, style_sheet
 from .ui.tags_ui import Tags
 from .ui.tasks import Task
@@ -53,7 +54,7 @@ def shortcuts() -> list:
             ("Esc", tr("Closes")),
         ]),
         (tr("Window"), [
-            (f"{CMD}1  {CMD}2  {CMD}3", tr("Library, Organize, People")),
+            (f"{CMD}1  {CMD}2  {CMD}3  {CMD}4", tr("Library, Organize, People, Duplicates")),
             (f"{CMD}O", tr("Choose the library folder")),
             (f"{CMD}," if MAC else "Ctrl+,", tr("Preferences")),
         ]),
@@ -156,6 +157,9 @@ class MainWindow(QMainWindow):
         self.library.faces = self.faces
         self.organize = OrganizePage(self.library.provider, self.settings, self.tags, self.faces)
         self.people = PeoplePage(self.faces, self.library)
+        self.duplicates = DuplicatesPage(self.library.provider, self.settings, self.tags, self.faces)
+        self.duplicates.status.connect(self.statusBar().showMessage)
+        self.duplicates.trashed.connect(self._after_duplicates)
         self.people.status.connect(self.statusBar().showMessage)
         self.library.status.connect(self.statusBar().showMessage)
         self.organize.status.connect(self.statusBar().showMessage)
@@ -171,13 +175,14 @@ class MainWindow(QMainWindow):
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(18, 18))
         for text, icon in ((tr("Library"), library_icon()), (tr("Organize"), organize_icon()),
-                           (tr("People"), people_icon())):
+                           (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon())):
             QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.library)
         self.pages.addWidget(self.organize)
         self.pages.addWidget(self.people)
-        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.pages.addWidget(self.duplicates)
+        self.nav.currentRowChanged.connect(self._show_page)
 
         central = QWidget()
         lay = QHBoxLayout(central)
@@ -242,7 +247,7 @@ class MainWindow(QMainWindow):
         action(file_m, tr("Exit"), self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
 
         view_m = mb.addMenu(tr("View"))
-        for i, name in enumerate((tr("Library"), tr("Organize"), tr("People"))):
+        for i, name in enumerate((tr("Library"), tr("Organize"), tr("People"), tr("Duplicates"))):
             action(view_m, name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
 
         help_m = mb.addMenu(tr("Help"))
@@ -264,6 +269,11 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("language", code)
         self.language_changed.emit(code)
+
+    def _show_page(self, i: int):
+        self.pages.setCurrentIndex(i)
+        if self.pages.currentWidget() is self.duplicates:
+            self.duplicates.suggest_folder(self.library.root)
 
     def _choose_library(self):
         self.nav.setCurrentRow(0)
@@ -410,7 +420,8 @@ class MainWindow(QMainWindow):
                 dlg.setMaximum(max(1, total))
                 dlg.setValue(min(done, max(1, total)))
                 dlg.setLabelText(tr("Downloading the update… {done} of {total} MB",
-                                    done=f"{done / 1e6:.0f}", total=f"{total / 1e6:.0f}"))
+                                    done=f"{done / 1e6:.0f}", total=f"{total / 1e6:.0f}")
+                                 + self.install_task.time_left())
             else:
                 dlg.setCancelButton(None)  # copying the app can't be interrupted halfway
                 dlg.setRange(0, 0)
@@ -477,6 +488,11 @@ class MainWindow(QMainWindow):
         if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
             self.library.load(root, quiet=True)
 
+    def _after_duplicates(self, paths: list[str]):
+        root = self.library.root
+        if root and any(inside(p, root) for p in paths):
+            self.library.load(root, quiet=True)
+
     def _analyze_new(self, paths: list[str]):
         self.nav.setCurrentRow(2)
         self.people.analyze_new(paths)
@@ -500,6 +516,8 @@ class MainWindow(QMainWindow):
             work.append(tr("an operation in Organize (moving and renaming the photos)"))
         if self.people.task and self.people.task.running():
             work.append(tr("the face analysis"))
+        if self.duplicates.task and self.duplicates.task.running():
+            work.append(tr("the duplicate check"))
         if self.install_task and self.install_task.running():
             work.append(tr("the download of the update"))
         return work
@@ -520,7 +538,7 @@ class MainWindow(QMainWindow):
                 e.ignore()   # the window stays open and the task goes on
                 return
         # stop everything and wait for the threads to finish before closing the databases
-        tasks = [t for t in (self.organize.task, self.people.task, self.library.task, self.update_task,
+        tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task, self.update_task,
                                   self.install_task) if t]
         for t in tasks:
             t.blockSignals(True)   # no summaries or dialogs from an interrupted task

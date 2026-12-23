@@ -8,7 +8,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ..i18n import tr
+from ..i18n import language, tr, trn
 from ..core.organizer import MediaItem, default_keep
 from .thumbnails import ThumbnailProvider
 from .widgets import ElidedLabel, run_modal
@@ -18,7 +18,8 @@ from .viewer import Viewer, format_date
 def human_size(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            text = f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            return text.replace(".", ",") if language() == "it" else text
         n /= 1024
     return str(n)
 
@@ -93,7 +94,8 @@ class _Card(QFrame):
 
 
 class DuplicatesDialog(QDialog):
-    def __init__(self, groups: list[list[MediaItem]], provider: ThumbnailProvider, parent=None):
+    def __init__(self, groups: list[list[MediaItem]], provider: ThumbnailProvider, parent=None,
+                 show_space: bool = False):
         super().__init__(parent)
         self.setWindowTitle(tr("Duplicate or similar photos"))
         self.resize(1100, 760)
@@ -116,6 +118,10 @@ class DuplicatesDialog(QDialog):
         tools.addWidget(all_best)
         tools.addWidget(all_keep)
         tools.addStretch(1)
+        self.space = QLabel()  # what goes to the trash with the current choices
+        self.space.setObjectName("hint")
+        self.space.setVisible(show_space)
+        tools.addWidget(self.space)
 
         body = QWidget()
         body_l = QVBoxLayout(body)
@@ -176,6 +182,18 @@ class DuplicatesDialog(QDialog):
         lay.addLayout(bottom)
 
         provider.ready.connect(self._on_thumb)
+        if show_space:
+            # “everywhere” buttons change many cards at once: count only once, afterwards
+            self._space_timer = QTimer(self, singleShot=True, interval=0)
+            self._space_timer.timeout.connect(self._update_space)
+            for card in self._by_path.values():
+                card.check.toggled.connect(lambda _: self._space_timer.start())
+            self._update_space()
+
+    def _update_space(self):
+        drop = [c.item.size for c in self._by_path.values() if not c.check.isChecked()]
+        self.space.setText(trn(len(drop), "To the trash: 1 file · {size}", "To the trash: {n} files · {size}",
+                               size=human_size(sum(drop))))
 
     def _on_thumb(self, path: str):
         card = self._by_path.get(path)

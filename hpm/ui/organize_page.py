@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 
 from ..i18n import tr, trn
 from ..core import duplicates, naming, organizer
-from .duplicates_dialog import DuplicatesDialog
+from .duplicates_dialog import DuplicatesDialog, human_size
 from .tags_ui import TagPhotosDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
-from .widgets import ProgressBar, run_modal
+from .widgets import ProgressBar, photo_count, run_modal
 
 def sensitivity_labels() -> list[tuple[str, int]]:
     return [
@@ -24,6 +24,37 @@ def sensitivity_labels() -> list[tuple[str, int]]:
         (tr("Very similar (recommended)"), duplicates.SENSITIVITY["very similar"]),
         (tr("Similar (light crops/edits too)"), duplicates.SENSITIVITY["similar"]),
     ]
+
+
+def confirm_text(opts: organizer.Options, summary: organizer.Summary, rejected: list[str]) -> tuple[str, str]:
+    """Question and details to show before touching the files."""
+    n, folder = summary.photos + summary.videos, opts.destination
+    text = trn(n, "1 file will be copied to:\n{folder}", "{n} files will be copied to:\n{folder}", folder=folder) \
+        if opts.copy else \
+        trn(n, "1 file will be moved to:\n{folder}", "{n} files will be moved to:\n{folder}", folder=folder)
+    parts = [photo_count(summary.photos)] if summary.photos else []
+    if summary.videos:
+        parts.append(trn(summary.videos, "1 video", "{n} videos"))
+    details = [" · ".join(parts + [human_size(summary.size)])]
+    new = summary.new_folders
+    if new:
+        shown = ", ".join(new[:3])
+        details.append(tr("New folders: {folders}", folders=shown) if len(new) <= 3 else
+                       tr("New folders ({n}): {folders}…", n=len(new), folders=shown))
+    if summary.needed and summary.free is not None:
+        values = {"needed": human_size(summary.needed), "free": human_size(summary.free)}
+        details.append(tr("Space needed: {needed} · free in the destination: {free}", **values)
+                       if summary.enough_space else
+                       tr("Warning: there isn't enough space in the destination. {needed} are needed, {free} are "
+                          "free: some files would not be organized.", **values))
+    if rejected:
+        n, size = len(rejected), human_size(organizer.total_size(rejected))
+        details.append(
+            trn(n, "1 duplicate not kept ({size}) will be moved to the trash.",
+                "{n} duplicates not kept ({size}) will be moved to the trash.", size=size) if opts.trash_rejected else
+            trn(n, "1 duplicate not kept ({size}) will be left where it is.",
+                "{n} duplicates not kept ({size}) will be left where they are.", size=size))
+    return text, "\n\n".join(details)
 
 
 def disclosure(text: str, target: QWidget) -> QToolButton:
@@ -374,7 +405,7 @@ class OrganizePage(QWidget):
     def _on_progress(self, phase, done, total):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
-        self.phase.setText(f"{phase}… {done}/{total}")
+        self.phase.setText(f"{phase}… {done}/{total}{self.task.time_left(this_step=True)}")
 
     def cancel(self):
         if self.task:
@@ -490,18 +521,7 @@ class OrganizePage(QWidget):
             QMessageBox.warning(self, "Home Photo Manager", str(e))
             return
 
-        n, folder = len(assignments), opts.destination
-        msg = trn(n, "1 file will be copied to:\n{folder}", "{n} files will be copied to:\n{folder}", folder=folder) \
-            if opts.copy else \
-            trn(n, "1 file will be moved to:\n{folder}", "{n} files will be moved to:\n{folder}", folder=folder)
-        if rejected:
-            n = len(rejected)
-            msg += "\n\n" + (
-                trn(n, "1 duplicate not kept will be moved to the trash.",
-                    "{n} duplicates not kept will be moved to the trash.") if opts.trash_rejected else
-                trn(n, "1 duplicate not kept will be left where it is.",
-                    "{n} duplicates not kept will be left where they are."))
-        if QMessageBox.question(self, tr("Do you confirm?"), msg) != QMessageBox.StandardButton.Yes:
+        if not self._confirm(opts, assignments, rejected):
             self.phase.setText(tr("Operation cancelled."))
             return
 
@@ -514,6 +534,17 @@ class OrganizePage(QWidget):
         self.task.failed.connect(self._failed)
         self.task.cancelled_sig.connect(self._cancelled)
         self.task.start()
+
+    def _confirm(self, opts: organizer.Options, assignments, rejected: list[str]) -> bool:
+        summary = organizer.summarize(opts, assignments)
+        text, details = confirm_text(opts, summary, rejected)
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        box = QMessageBox(QMessageBox.Icon.Question if summary.enough_space else QMessageBox.Icon.Warning,
+                          tr("Do you confirm?"), text, yes | no, self.window())
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText(details)
+        box.setDefaultButton(yes if summary.enough_space else no)
+        return box.exec() == yes
 
     def _tag_items(self, items):
         from ..core.library import Entry

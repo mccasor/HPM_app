@@ -741,7 +741,7 @@ class LibraryPage(QWidget):
     def _on_progress(self, _phase, done, total):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
-        self.status.emit(tr("Reading the library… {done}/{total}", done=done, total=total))
+        self.status.emit(tr("Reading the library… {done}/{total}", done=done, total=total) + self.task.time_left())
 
     def _on_loaded(self, task, root: str, result):
         if task is not self.task:

@@ -917,7 +917,7 @@ class PeoplePage(QWidget):
         def progress(_phase, d, t):
             self.progress.setRange(0, max(1, t))
             self.progress.setValue(d)
-            self.status.emit(tr("Recognizing faces… {done}/{total}", done=d, total=t))
+            self.status.emit(tr("Recognizing faces… {done}/{total}", done=d, total=t) + task.time_left())
 
         def finish(matched):
             self.task = None

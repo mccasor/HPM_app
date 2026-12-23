@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
@@ -12,7 +13,7 @@ from .tags import tag_label
 from .fsutil import compare_key, inside, same_path, transfer, trash
 from .media import image_size, is_video, iter_media, media_date
 
-Progress = Callable[[str, int, int], None]  # (phase, done, total)
+Progress = Callable[..., None]  # (phase, done, total[, (work done, total work)])
 
 # companion files of a photo: edits made in Photos (.aae) and XMP metadata
 SIDECAR_EXTS = (".aae", ".xmp")
@@ -127,6 +128,26 @@ def analyze(opts: Options, progress: Progress | None = None,
     return analysis
 
 
+def trash_duplicates(groups: list[list[MediaItem]], rejected: list[str], progress: Progress | None = None,
+                     cancelled: Callable[[], bool] | None = None) -> Result:
+    """Moves the discarded duplicates to the trash. If the photos to keep of a group have disappeared in
+    the meantime (moved, drive disconnected), the others of that group are not touched."""
+    drop = set(rejected)
+    safe, errors = [], []
+    for g in groups:
+        kept = [m for m in g if m.path not in drop]
+        lost = bool(kept) and not any(os.path.isfile(m.path) for m in kept)
+        for m in g:
+            if m.path in drop:
+                if lost:
+                    errors.append((m.path, tr("not touched: the photo to keep is no longer there")))
+                else:
+                    safe.append(m.path)
+    res = execute(Options("", "", trash_rejected=True), [], safe, progress, cancelled)
+    res.errors = errors + res.errors
+    return res
+
+
 def default_keep(group: list[MediaItem]) -> set[str]:
     """By default the best version is kept (more pixels, then larger); if a copy is already in the
     destination, that one is kept."""
@@ -233,12 +254,90 @@ def plan(opts: Options, items: list[MediaItem]) -> list[Assignment]:
     return out
 
 
+def _existing(path: str) -> str:
+    """`path` or its nearest folder that exists."""
+    path = os.path.abspath(path)
+    while not os.path.exists(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path
+
+
+class _Volumes:
+    """Tells whether a file has to be written again in the destination or only changes its path."""
+
+    def __init__(self, opts: Options):
+        self.copy = opts.copy
+        self.dest = self._device(_existing(opts.destination)) if opts.destination else None
+        self.devices: dict[str, int | None] = {}
+
+    @staticmethod
+    def _device(path: str) -> int | None:
+        try:
+            return os.stat(path).st_dev
+        except OSError:
+            return None
+
+    def writes(self, a: Assignment) -> bool:
+        if same_path(a.item.path, a.target):
+            return False
+        folder = os.path.dirname(a.item.path)
+        if folder not in self.devices:
+            self.devices[folder] = self._device(folder)
+        return self.copy or self.devices[folder] != self.dest
+
+
+@dataclass
+class Summary:
+    """What is about to happen, to show before confirming."""
+    photos: int
+    videos: int
+    size: int               # bytes of all the files
+    needed: int             # bytes to write in the destination (0 if the files only change folder)
+    free: int | None        # free bytes in the destination, None if unknown
+    new_folders: list[str]  # folders to create, relative to the destination
+
+    @property
+    def enough_space(self) -> bool:
+        return self.free is None or self.needed <= self.free
+
+
+def total_size(paths) -> int:
+    size = 0
+    for p in paths:
+        try:
+            size += os.path.getsize(p)
+        except OSError:
+            pass
+    return size
+
+
+def summarize(opts: Options, assignments: list[Assignment]) -> Summary:
+    volumes = _Volumes(opts)
+    size = needed = 0
+    for a in assignments:
+        n = a.item.size + total_size(src for src, _ in a.sidecars)
+        size += n
+        needed += n if volumes.writes(a) else 0
+    try:
+        free = shutil.disk_usage(_existing(opts.destination)).free
+    except OSError:
+        free = None
+    folders = dict.fromkeys(os.path.dirname(a.target) for a in assignments)
+    new = [os.path.relpath(f, opts.destination).replace(os.sep, "/") for f in folders if not os.path.isdir(f)]
+    videos = sum(1 for a in assignments if is_video(a.item.path))
+    return Summary(len(assignments) - videos, videos, size, needed, free, [f for f in new if f != "."])
+
+
 def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
             progress: Progress | None = None, cancelled: Callable[[], bool] | None = None) -> Result:
     res = Result()
     total = len(assignments) + (len(rejected) if opts.trash_rejected else 0)
     done = 0
-    for a in assignments:
+    # a rename takes the same time for any file, a copy depends on the bytes (plus something for each file)
+    volumes = _Volumes(opts)
+    weights = [a.item.size + (1 << 18) if volumes.writes(a) else 1 for a in assignments]
+    work, total_work = 0, sum(weights)
+    for a, weight in zip(assignments, weights):
         if cancelled and cancelled():
             break
         try:
@@ -257,8 +356,9 @@ def execute(opts: Options, assignments: list[Assignment], rejected: list[str],
                 except Exception as e:  # noqa: BLE001
                     res.errors.append((src, str(e)))
         done += 1
+        work += weight
         if progress:
-            progress(tr("Copying files") if opts.copy else tr("Moving files"), done, total)
+            progress(tr("Copying files") if opts.copy else tr("Moving files"), done, total, (work, total_work))
     if not opts.trash_rejected:
         res.rejected = list(rejected)  # they stay where they are
     else:

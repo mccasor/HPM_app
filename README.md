@@ -9,7 +9,8 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - The shooting date is taken, in this order, from: EXIF (JPEG/HEIC/PNG), video metadata (`com.apple.quicktime.creationdate`, then `mvhd`), the date in the file name (`IMG_20230512_…`, `IMG-20230512-WA…`) and finally the file date.
 - Templates for subfolders and file names, with the placeholders `{year}` `{month}` `{month_name}` `{day}` `{hour}` `{minute}` `{second}` `{name}` `{tag}` `{n}`. The default is `{year}/{month_name}` + `{month_name}_{year}`. The Italian placeholders (`{anno}`, `{mese}`, `{mese_nome}`…) work too, whatever the language of the app. Month names are written in the language of the app.
 - You can also organize by **tag**: `{year}/{tag}` or `{year}/{month_name}/{tag}`. Photos without tags go in a folder of your choice (default `Untagged`). A photo with several tags only goes in the folder of the first tag added, with no copies taking up space, and in the Library it appears under all its tags. Before organizing you can tag the source photos with *Tag the photos to organize…*.
-- Files can be moved or copied. No file is ever overwritten.
+- Files can be moved or copied. No file is ever overwritten. Before starting, a summary shows how many photos and videos there are, their size, the folders to be created and whether there is enough free space.
+- Long tasks (here, in the Library, in People and in Duplicates) show the time left.
 - Duplicates are searched for: both identical files and similar photos (perceptual hash), also comparing them with those already in the destination. For each group you tick the ones to keep, even more than one. Those not kept stay where they are or go to the trash.
 
 **Library**
@@ -22,6 +23,9 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - The full-screen viewer has arrows, wheel zoom, dragging, `F` for full screen and video playback. Tags are on the right of the photo, in a panel that opens and closes from the tab showing how many there are. There is also "Show in folder".
 - At startup the last folder used is opened again, including the subfolder in *Folders*, and HPM reports the files that are **new or missing** since the last opening, with the list (private photos are not included). If the folder is on a disconnected drive, connect it and press *Refresh*: tags and faces are kept. *Analyze the new ones* looks for faces only in the added photos.
 - Thumbnails and dates are cached, so later openings are immediate.
+
+**Duplicates**
+- *Look for duplicates* checks a folder (the library, if you don't choose another one) without organizing anything. Identical files and similar photos are shown in groups: you tick the ones to keep and, after a confirmation, the others go to the trash. Their tags are added to the photos kept in the same group. Private photos are left out, unless you choose that folder.
 
 **People (face recognition)**
 - *Analyze the library* looks for faces in the photos, only in the new or modified ones. If you turn on *Recognize faces* in Organize, the analysis runs before organizing.

@@ -7,6 +7,8 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
+from ..core.eta import Eta
+
 
 class Task(QObject):
     progress = Signal(str, int, int)   # phase, done, total
@@ -21,6 +23,7 @@ class Task(QObject):
         self.always_finish = False  # True: delivers the partial result even if cancelled
         self._done = threading.Event()
         self._started = False
+        self._eta = Eta()
 
     def cancel(self):
         self._cancel.set()
@@ -36,8 +39,15 @@ class Task(QObject):
         """Waits for the end of the work in the thread; False if the time runs out."""
         return self._done.wait(timeout) if self._started else True
 
-    def report(self, phase: str, done: int, total: int):
+    def report(self, phase: str, done: int, total: int, work: tuple[int, int] | None = None):
+        """`work` (done, total) measures the time left better than the number of files, e.g. the bytes copied."""
+        self._eta.update(phase, *(work or (done, total)))
         self.progress.emit(phase, done, total)
+
+    def time_left(self, this_step: bool = False) -> str:
+        """“ · about 4 minutes left”, to put after the progress; empty if not known."""
+        text = self._eta.text(this_step)
+        return f" · {text}" if text else ""
 
     def start(self):
         task = self

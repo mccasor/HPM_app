@@ -93,6 +93,20 @@ def tag_icon() -> QIcon:
     return _icon(draw, colors=((QIcon.Mode.Normal, "#e0b450"), (QIcon.Mode.Selected, "#ffe3a3")))
 
 
+def duplicates_icon() -> QIcon:
+    """Two overlapping photos."""
+    def draw(p, u, _c):
+        p.drawRoundedRect(QRectF(3.5 * u, 3.5 * u, 12 * u, 12 * u), 2 * u, 2 * u)
+        back = QPainterPath(QPointF(19 * u, 8.5 * u))
+        back.quadTo(20.5 * u, 8.5 * u, 20.5 * u, 10 * u)
+        back.lineTo(20.5 * u, 18.5 * u)
+        back.quadTo(20.5 * u, 20.5 * u, 18.5 * u, 20.5 * u)
+        back.lineTo(10 * u, 20.5 * u)
+        back.quadTo(8.5 * u, 20.5 * u, 8.5 * u, 19 * u)
+        p.drawPath(back)
+    return _icon(draw)
+
+
 def heart_path(r: QRectF) -> QPainterPath:
     """Heart inscribed in the rectangle `r` (for Favorites)."""
     x, y, w, h = r.x(), r.y(), r.width(), r.height()
