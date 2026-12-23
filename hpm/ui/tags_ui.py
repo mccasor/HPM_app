@@ -57,6 +57,9 @@ class Tags(QObject):
     def forget(self, paths):
         self._do(self.store.forget, list(paths))
 
+    def restore_links(self, removed, added):
+        self._do(self.store.restore_links, removed, added)
+
     def move_tags(self, pairs):
         self._do(self.store.move_tags, list(pairs))
 

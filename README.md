@@ -19,15 +19,16 @@ Un'app desktop per organizzare e sfogliare le foto in locale, in stile Google Fo
 - **Etichette**: elenco delle etichette con il conteggio. Con Ctrl/⌘ + clic vedi le foto che le hanno tutte insieme; c'è anche la voce "Senza etichetta". Le etichette si possono rinominare (se il nome esiste già vengono unite) ed eliminare.
 - Per **etichettare**, seleziona una o più foto e premi `T`, oppure usa il tasto destro. Funziona anche dal visualizzatore. Il campo si completa da solo con le etichette esistenti. Le etichette restano salvate nei dati dell'app e seguono i file quando HPM li sposta, copia o rinomina. Se sposti i file a mano, vengono ritrovati alla successiva apertura della libreria.
 - Il visualizzatore a schermo intero ha frecce, zoom con la rotellina, trascinamento, `F` per lo schermo intero e riproduzione dei video. C'è anche "Mostra nella cartella".
-- All'avvio si riapre l'ultima cartella usata, compresa la sottocartella in *Cartelle*, e HPM segnala i file **nuovi o mancanti** dall'ultima apertura, con l'elenco (le foto private non compaiono). Se la cartella è su un disco scollegato, collegalo e premi *Aggiorna*: etichette e volti restano salvati.
+- All'avvio si riapre l'ultima cartella usata, compresa la sottocartella in *Cartelle*, e HPM segnala i file **nuovi o mancanti** dall'ultima apertura, con l'elenco (le foto private non compaiono). Se la cartella è su un disco scollegato, collegalo e premi *Aggiorna*: etichette e volti restano salvati. *Analizza le nuove* cerca i volti solo nelle foto aggiunte.
 - Le miniature e le date vengono salvate in cache, quindi le aperture successive sono immediate.
 
 **Persone (riconoscimento dei volti)**
 - *Analizza la libreria* cerca i volti nelle foto, solo in quelle nuove o modificate. Se in Organizza attivi *Riconosci i volti*, l'analisi parte prima di organizzare.
-- I volti delle persone già note vengono associati da soli e la foto riceve l'etichetta della persona.
-- I volti nuovi finiscono in **Da identificare**, raggruppati per somiglianza (la stessa persona può comparire in più gruppi: dai a tutti lo stesso nome). Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
+- I volti trovati finiscono in **Da identificare**: i nomi li dai sempre tu, e la foto riceve l'etichetta della persona. Solo in Organizza i volti delle persone già note vengono associati da soli, perché le loro etichette servano a scegliere le cartelle. I volti sono raggruppati per somiglianza (la stessa persona può comparire in più gruppi: dai a tutti lo stesso nome). Per ogni gruppo dai un nome oppure lo ignori (un volto ignorato non viene più proposto).
 - Se il nome esiste già, puoi unire i volti a quella persona oppure crearne una nuova con lo stesso nome, etichettata `nome_1`, `nome_2`…
 - Dalla scheda di una persona puoi rinominarla, unirla a un'altra, eliminarla, togliere o spostare volti sbagliati e scegliere la copertina.
+- *Annulla ultima azione* (Ctrl/⌘+Z) rimette volti, persone ed etichette com'erano prima dell'ultima azione: nome assegnato, volti ignorati, tolti o spostati, persona rinominata, unita o eliminata, copertina. Vale solo per l'ultima e finché HPM resta aperto; se intanto sposti, elimini o copi foto non è più disponibile.
+- Se sposti o rinomini le foto fuori da HPM, alla successiva apertura della libreria i volti le seguono con i nomi già dati. Se le elimini, i volti restano finché non premi *Togli i loro volti…* nell'avviso che compare in Persone.
 - **Privacy**: tutto avviene sul computer. I modelli OpenCV (YuNet per trovare i volti, SFace per riconoscerli) sono inclusi nell'app e non usano la rete. Volti e impronte restano in un database locale nei dati dell'app; *Cancella dati dei volti…* li elimina tutti.
 
 ## Sviluppo

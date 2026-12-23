@@ -159,7 +159,8 @@ class ChangesDialog(QDialog):
         lay.addWidget(self.tree, 1)
         if missing:
             note = QLabel("I file mancanti sono stati spostati, rinominati o eliminati fuori da HPM. "
-                          "Le loro etichette e i volti restano salvati.")
+                          "Se sono ancora nella libreria, etichette e volti li hanno seguiti. I volti di "
+                          "quelli eliminati restano salvati: puoi toglierli da Persone.")
             note.setObjectName("hint")
             note.setWordWrap(True)
             lay.addWidget(note)
@@ -173,6 +174,7 @@ class LibraryPage(QWidget):
     status = Signal(str)
     deleted = Signal(list)  # file spostati nel cestino
     moved = Signal(list)    # [(da, a)]: file spostati dentro o fuori da «private»
+    analyze_requested = Signal(list)  # foto nuove in cui cercare i volti
 
     def __init__(self, cache_dir: str, settings: QSettings, tags: Tags, parent=None):
         super().__init__(parent)
@@ -363,17 +365,32 @@ class LibraryPage(QWidget):
         show_b, close_b = QPushButton("Mostra elenco…"), QPushButton("Chiudi")
         show_b.clicked.connect(lambda: run_modal(ChangesDialog(self.root, *self.changes, self.window())))
         close_b.clicked.connect(self.changes_bar.hide)
+        self.analyze_b = QPushButton()
+        self.analyze_b.setToolTip("Cerca i volti solo nelle foto nuove; i nomi li dai tu in Persone")
+        self.analyze_b.clicked.connect(lambda: self.analyze_requested.emit(self.to_analyze))
+        self.analyze_b.hide()
+        self.to_analyze: list[str] = []  # foto nuove non ancora analizzate
         l = QHBoxLayout(self.changes_bar)
         l.setContentsMargins(16, 6, 16, 6)
         l.addWidget(self.changes_label)
         l.addSpacing(8)
         l.addWidget(show_b)
+        l.addWidget(self.analyze_b)
         l.addStretch(1)
         l.addWidget(close_b)
-        for b in (show_b, close_b):
+        for b in (show_b, self.analyze_b, close_b):
             b.setProperty("compact", True)
         self.changes_bar.hide()
         return self.changes_bar
+
+    def sync_analyze(self, *_):
+        """Quante foto nuove restano da analizzare (cambia mentre si usa Persone)."""
+        ok = self.faces is not None and self.faces.available()
+        self.to_analyze = self.faces.store.not_scanned(self.to_analyze) if ok else []
+        n = len(self.to_analyze)
+        self.analyze_b.setText(f"Analizza {'la nuova' if n == 1 else 'le nuove'} ({n})")
+        self.analyze_b.setVisible(n > 0)
+        self.analyze_b.setEnabled(ok and not self.faces.is_busy())
 
     def _make_selection_bar(self) -> QWidget:
         """Barra che compare quando ci sono foto selezionate, con le azioni possibili."""
@@ -691,8 +708,12 @@ class LibraryPage(QWidget):
                 seen, public, [e.filename for e in errors if e.filename])
             # etichette di foto spostate o rinominate fuori dall'app
             relinked = self.tags.store.relink(e.path for e in entries) if entries else 0
+            gone = []
+            if self.faces is not None and entries:  # libreria vuota: forse il disco non è montato
+                self.faces.store.relink(public)
+                gone = self.faces.store.missing_photos(root, [e.filename for e in errors if e.filename])
             thumbs.prune(self.provider.cache_dir)  # la cache delle miniature non cresce all'infinito
-            return entries, relinked, len(errors), changes, seen is None
+            return entries, relinked, len(errors), changes, seen is None, gone
 
         task = Task(work)
         # i segnali di una lettura vecchia (annullata) non toccano piu' la barra
@@ -720,7 +741,7 @@ class LibraryPage(QWidget):
     def _on_loaded(self, task, root: str, result):
         if task is not self.task:
             return
-        entries, relinked, unreadable, (new, missing), first_time = result
+        entries, relinked, unreadable, (new, missing), first_time, gone = result
         self.task = None
         self.root = root
         self.unreachable = ""
@@ -736,6 +757,10 @@ class LibraryPage(QWidget):
         text = changes_text(*self.changes)
         self.changes_label.setText(f"Dall'ultima apertura: {text}")
         self.changes_bar.setVisible(bool(text))
+        self.to_analyze = list(self.changes[0])
+        self.sync_analyze()
+        if self.faces is not None:
+            self.faces.set_missing(gone)
         self.provider.retry_failed()
         self.progress.hide()
         self._set_entries(entries)

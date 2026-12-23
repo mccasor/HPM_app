@@ -257,6 +257,31 @@ class TagStore:
                 self.move_tags(moves)
             return len(moves)
 
+    # --- annullamento ---------------------------------------------------------
+    def links(self) -> dict[tuple[str, str], tuple[int, str | None]]:
+        """Tutte le coppie (foto, etichetta) con posizione e impronta: serve a capire che cosa ha
+        cambiato un'azione e a rimetterlo com'era."""
+        with self._lock:
+            return {(k, n): (seq, fp) for k, n, seq, fp in self._db.execute(
+                "SELECT pt.key, t.name, pt.seq, p.fp FROM photo_tags pt "
+                "JOIN tags t ON t.id = pt.tag JOIN photos p ON p.key = pt.key")}
+
+    def restore_links(self, removed: dict[tuple[str, str], tuple[int, str | None]],
+                      added: Iterable[tuple[str, str]]):
+        """Rimette le coppie `removed` (nella posizione di prima) e toglie quelle `added`."""
+        with self._lock:
+            for (k, name), (seq, fp) in removed.items():
+                tid = self._tag_id(name, True)
+                self._db.execute("INSERT OR IGNORE INTO photos(key, fp) VALUES (?, ?)", (k, fp))
+                self._db.execute("INSERT OR IGNORE INTO photo_tags VALUES (?, ?, ?)", (k, tid, seq))
+            for k, name in added:
+                tid = self._tag_id(name, False)
+                self._db.execute("DELETE FROM photo_tags WHERE key = ? AND tag = ?", (k, tid))
+                self._db.execute("DELETE FROM photos WHERE key = ? AND key NOT IN "
+                                 "(SELECT key FROM photo_tags)", (k,))
+            self._db.commit()
+            self._load()
+
     def refresh_fingerprints(self, paths: Iterable[str]):
         """Aggiorna l'impronta dei file modificati dall'app (es. ruotati), così si ritrovano ancora
         se vengono spostati a mano."""

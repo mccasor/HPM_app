@@ -105,6 +105,18 @@ def inside(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
+def volume_present(path: str) -> bool:
+    """False se il disco di `path` è scollegato: i suoi file non ci sono, ma non sono stati tolti."""
+    path = os.path.abspath(path)
+    drive = os.path.splitdrive(path)[0]
+    if drive:
+        return os.path.exists(drive + os.sep)
+    parts = path.split(os.sep)
+    if len(parts) > 2 and parts[1].casefold() == "volumes":  # dischi esterni su macOS
+        return os.path.ismount(os.sep.join(parts[:3]))
+    return True
+
+
 def free_path(
     folder: str,
     name_for: Callable[[int | None], str],

@@ -12,7 +12,7 @@ from typing import Iterable
 
 import numpy as np
 
-from .fsutil import backup_db, mark_keys_migrated, needs_key_migration, path_key
+from .fsutil import backup_db, inside, mark_keys_migrated, needs_key_migration, path_key, volume_present
 from .tags import clean_name
 
 EMB_DIM = 128
@@ -23,6 +23,7 @@ RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
 # 5300 volti; la soglia consigliata da OpenCV (0,363) vale per confrontare due volti soli
 THRESHOLDS = {"Rigorosa": 0.50, "Normale": 0.45, "Permissiva": 0.38}
 DEFAULT_THRESHOLD = THRESHOLDS["Normale"]
+SAME_FACE = 0.6  # stessa foto rianalizzata (es. ruotata): sopra questa somiglianza è lo stesso volto
 
 MAX_SIDE = 1280        # le foto vengono ridotte prima dell'analisi
 MIN_FACE_PX = 36       # volti più piccoli (sullo sfondo) vengono ignorati
@@ -177,6 +178,7 @@ class FaceStore:
         os.makedirs(crops_dir, exist_ok=True)
         self.crops_dir = crops_dir
         self._lock = threading.RLock()
+        self.files_version = 0  # cambia quando volti già salvati spariscono o cambiano foto
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -221,17 +223,33 @@ class FaceStore:
         return row is not None and row[0] == mtime and row[1] == size
 
     def add_detections(self, path: str, mtime: float, size: int, detections: list[Detection]) -> list[int]:
-        """Salva i volti trovati (sostituendo un'analisi precedente della stessa foto)."""
+        """Salva i volti trovati (sostituendo un'analisi precedente della stessa foto: i volti che
+        c'erano già tengono la loro persona, o restano ignorati)."""
         k = self.key(path)
         with self._lock:
-            old = [r[0] for r in self._db.execute("SELECT id FROM faces WHERE key = ?", (k,))]
+            _, _, old_embs = self._embeddings("key = ? ORDER BY id", (k,))
+            old_rows = self._db.execute("SELECT id, person, ignored FROM faces WHERE key = ? ORDER BY id",
+                                        (k,)).fetchall()
+            old = [r[0] for r in old_rows]
             self._db.execute("DELETE FROM faces WHERE key = ?", (k,))
+            if old:
+                self.files_version += 1
             ids = []
             for d in detections:
                 cur = self._db.execute(
                     "INSERT INTO faces(key, x, y, w, h, score, emb) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (k, *d.box, d.score, np.asarray(d.emb, np.float32).tobytes()))
                 ids.append(cur.lastrowid)
+            if old and ids:
+                sims = old_embs @ np.stack([np.asarray(d.emb, np.float32) for d in detections]).T
+                while sims.max() >= SAME_FACE:
+                    i, j = np.unravel_index(int(sims.argmax()), sims.shape)
+                    sims[i, :] = sims[:, j] = -1
+                    fid, person, ignored = old_rows[i]
+                    self._db.execute("UPDATE faces SET person = ?, ignored = ? WHERE id = ?",
+                                     (person, ignored, ids[j]))
+                    self._db.execute("UPDATE persons SET cover = ? WHERE id = ? AND cover = ?",
+                                     (ids[j], person, fid))
             self._db.execute("INSERT OR REPLACE INTO scanned VALUES (?, ?, ?)", (k, mtime, size))
             self._db.commit()
         for fid in old:
@@ -455,6 +473,34 @@ class FaceStore:
             self._db.commit()
         return self._labels_lost(before)
 
+    # --- annullamento ---------------------------------------------------------
+    def lock(self):
+        """Da usare con `with`: finché è preso, un'analisi in corso non cambia i volti."""
+        return self._lock
+
+    def snapshot(self) -> tuple[dict[int, tuple], dict[int, tuple]]:
+        """({persona: (nome, etichetta, copertina)}, {volto: (persona, ignorato)})."""
+        with self._lock:
+            persons = {r[0]: r[1:] for r in self._db.execute("SELECT id, name, label, cover FROM persons")}
+            faces = {r[0]: r[1:] for r in self._db.execute("SELECT id, person, ignored FROM faces")}
+        return persons, faces
+
+    def restore(self, persons: dict[int, tuple | None], faces: dict[int, tuple[tuple, tuple]]):
+        """Annulla una modifica. `persons`: com'era ogni persona cambiata (None = non c'era);
+        `faces`: {volto: (com'era, come l'ha lasciato l'azione)}, e chi è cambiato ancora dopo resta così."""
+        with self._lock:
+            for pid, row in persons.items():
+                if row is not None:
+                    self._db.execute("INSERT INTO persons(id, name, label, cover) VALUES (?, ?, ?, ?) "
+                                     "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+                                     "label = excluded.label, cover = excluded.cover", (pid, *row))
+            self._db.executemany("UPDATE faces SET person = ?, ignored = ? "
+                                 "WHERE id = ? AND person IS ? AND ignored = ?",
+                                 [(*old, fid, *new) for fid, (old, new) in faces.items()])
+            self._db.executemany("DELETE FROM persons WHERE id = ?",
+                                 [(pid,) for pid, row in persons.items() if row is None])
+            self._db.commit()
+
     def labels_of_key(self, path: str) -> list[str]:
         with self._lock:
             rows = self._db.execute("SELECT DISTINCT p.label FROM faces f JOIN persons p ON p.id = f.person "
@@ -468,6 +514,7 @@ class FaceStore:
                 a, b = self.key(src), self.key(dst)
                 if a == b:
                     continue
+                self.files_version += 1
                 # al nuovo percorso c'era un altro file (sostituito): i suoi volti non valgono più
                 if self._db.execute("SELECT 1 FROM faces WHERE key = ? LIMIT 1", (a,)).fetchone():
                     for (fid,) in self._db.execute("SELECT id FROM faces WHERE key = ?", (b,)).fetchall():
@@ -488,6 +535,7 @@ class FaceStore:
                 row = self._db.execute("SELECT mtime, size FROM scanned WHERE key = ?", (a,)).fetchone()
                 if not row:
                     continue
+                self.files_version += 1
                 try:
                     st = os.stat(dst)
                     row = (st.st_mtime, st.st_size)
@@ -506,9 +554,76 @@ class FaceStore:
                 self._db.execute("INSERT OR REPLACE INTO scanned VALUES (?, ?, ?)", (b, *row))
             self._db.commit()
 
+    def not_scanned(self, paths) -> list[str]:
+        """Le foto (non i video) ancora da analizzare, o modificate dopo l'analisi."""
+        from .media import is_image
+        out = []
+        for p in paths:
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if is_image(p) and not self.is_scanned(p, st.st_mtime, st.st_size):
+                out.append(p)
+        return out
+
+    def relink(self, existing_paths: Iterable[str]) -> int:
+        """Foto analizzate che non sono più al loro posto: se tra `existing_paths` c'è lo stesso file
+        (spostato o rinominato fuori dall'app, che non ne cambia data e dimensione) i volti lo seguono.
+        Nei casi dubbi non si tocca niente. Restituisce quante foto ha ricollegato."""
+        from .tags import fingerprint
+        with self._lock:
+            rows = self._db.execute("SELECT key, mtime, size FROM scanned").fetchall()
+        known = {k for k, _, _ in rows}
+        missing: dict[tuple, list[str]] = {}
+        for k, mtime, size in rows:
+            if not os.path.exists(k) and volume_present(k):
+                missing.setdefault((mtime, size), []).append(k)
+        if not missing:
+            return 0
+        found: dict[tuple, list[str]] = {}
+        for p in existing_paths:
+            if self.key(p) not in known:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if (st.st_mtime, st.st_size) in missing:
+                    found.setdefault((st.st_mtime, st.st_size), []).append(p)
+        pairs = []
+        for sig, new in found.items():
+            old = missing[sig]
+            # più candidati vanno bene solo se sono copie identiche
+            if len(new) > 1 and (len({fingerprint(p) for p in new}) > 1 or fingerprint(new[0]) is None):
+                continue
+            if len(old) == 1 or len(old) == len(new):
+                pairs += zip(old, new)
+        self.move_keys(pairs)
+        return len(pairs)
+
+    def missing_photos(self, root: str, unreadable: Iterable[str] = ()) -> list[str]:
+        """Foto analizzate sotto `root` che non esistono più. Solo quelle: una cartella che non si
+        è potuta leggere (`unreadable`), o un'altra libreria, non dicono niente."""
+        unreadable = list(unreadable)
+        with self._lock:
+            keys = [k for (k,) in self._db.execute("SELECT key FROM scanned ORDER BY key")]
+        return [k for k in keys if inside(k, root) and not os.path.exists(k)
+                and not any(inside(k, d) for d in unreadable)]
+
+    def count_faces(self, paths) -> tuple[int, int]:
+        """(volti nelle foto indicate, quanti hanno un nome)."""
+        total = named = 0
+        with self._lock:
+            for p in paths:
+                n, m = self._db.execute("SELECT COUNT(*), COUNT(person) FROM faces WHERE key = ?",
+                                        (self.key(p),)).fetchone()
+                total, named = total + n, named + m
+        return total, named
+
     def forget(self, paths):
         with self._lock:
             for p in paths:
+                self.files_version += 1
                 k = self.key(p)
                 ids = [r[0] for r in self._db.execute("SELECT id FROM faces WHERE key = ?", (k,))]
                 self._db.execute("DELETE FROM faces WHERE key = ?", (k,))
@@ -521,6 +636,7 @@ class FaceStore:
         """Cancella tutti i dati dei volti (impronte, ritagli, persone). Restituisce le etichette
         delle persone, così si possono togliere anche dalle foto."""
         with self._lock:
+            self.files_version += 1
             labels = [r[0] for r in self._db.execute("SELECT label FROM persons ORDER BY label")]
             self._db.executescript("DELETE FROM faces; DELETE FROM persons; DELETE FROM scanned; VACUUM;")
             self._db.commit()
@@ -546,9 +662,10 @@ class FaceStore:
             self._db.close()
 
 
-def analyze_paths(engine: FaceEngine, store: FaceStore, paths, threshold: float,
+def analyze_paths(engine: FaceEngine, store: FaceStore, paths, threshold: float | None,
                   progress=None, cancelled=None) -> list[tuple[str, int]]:
-    """Analizza le foto non ancora analizzate (o modificate) e associa i volti noti.
+    """Analizza le foto non ancora analizzate (o modificate) e associa i volti noti; con `threshold`
+    None non associa niente e i volti nuovi restano da identificare.
     Restituisce [(chiave foto, id persona)] per i volti riconosciuti automaticamente."""
     from .media import is_image
     paths = [p for p in paths if is_image(p)]
@@ -565,7 +682,7 @@ def analyze_paths(engine: FaceEngine, store: FaceStore, paths, threshold: float,
         if cancelled and cancelled():
             break
         ids = store.add_detections(p, mtime, size, engine.analyze(p))
-        for fid, pid in store.auto_assign(ids, threshold):
+        for fid, pid in store.auto_assign(ids, threshold) if threshold is not None else ():
             matched.append((store.key(p), pid))
         if progress:
             progress(i + 1, len(todo))

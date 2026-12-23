@@ -84,6 +84,9 @@ class MainWindow(QMainWindow):
         self.organize.organized.connect(self._after_organize)
         self.library.deleted.connect(self._after_delete)
         self.library.moved.connect(self._after_move)
+        self.library.analyze_requested.connect(self._analyze_new)
+        self.faces.changed.connect(self.library.sync_analyze)
+        self.faces.busy_changed.connect(self.library.sync_analyze)
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
@@ -365,6 +368,10 @@ class MainWindow(QMainWindow):
         # che una delle due cartelle si sovrapponga alla libreria, sopra o sotto la sua radice
         if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
             self.library.load(root, quiet=True)
+
+    def _analyze_new(self, paths: list[str]):
+        self.nav.setCurrentRow(2)
+        self.people.analyze_new(paths)
 
     def _after_delete(self, paths: list[str]):
         self.faces.store.forget(paths)
