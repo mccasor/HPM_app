@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = "Home Photo Manager"
@@ -113,18 +114,16 @@ def make_dmg(version: str):
     dmg = os.path.join(ROOT, "dist", f"HomePhotoManager-{version}-{arch}.dmg")
     if os.path.exists(dmg):
         os.remove(dmg)
-    run(
-        "hdiutil",
-        "create",
-        "-volname",
-        APP,
-        "-srcfolder",
-        stage,
-        "-ov",
-        "-format",
-        "UDZO",
-        dmg,
-    )
+    # hdiutil sometimes fails with "Resource busy" (the system is still scanning the files): try again
+    for wait in (5, 15, 30, None):
+        try:
+            run("hdiutil", "create", "-volname", APP, "-srcfolder", stage, "-ov", "-format", "UDZO", dmg)
+            break
+        except subprocess.CalledProcessError:
+            if wait is None:
+                raise
+            print(f"hdiutil failed, trying again in {wait} s")
+            time.sleep(wait)
     print("Created", dmg)
 
 
