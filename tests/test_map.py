@@ -308,7 +308,7 @@ def server(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            asked.append((self.path, dict(self.headers)))
+            asked.append((self.path, {k.lower(): v for k, v in self.headers.items()}))  # Qt may write them in lower case
             self.send_response(503 if httpd.down else 200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Cache-Control", "max-age=604800")
@@ -347,7 +347,7 @@ def test_online_map(qapp, lib, server):
     wait(qapp, lambda: server.asked and not tiles._pending and not m._ask.isActive())
     assert green(m) and m.notice.isHidden()
     path, headers = server.asked[0]
-    assert headers["User-Agent"] == f"HomePhotoManager/{__version__}" and "Referer" not in headers
+    assert headers["user-agent"] == f"HomePhotoManager/{__version__}" and "referer" not in headers
     z, _, _, squares = m._tiles_in_sight()
     assert {p for p, _ in server.asked} <= {f"/{z}/{x}/{y}.png" for x, y in squares}  # only what is in sight
     for _ in range(40):
