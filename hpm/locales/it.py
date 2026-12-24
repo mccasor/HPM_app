@@ -632,11 +632,15 @@ TEXTS = {
     "Merge with “{name}”": "Unisci a «{name}»",
     "  Create a new person “{name}”": "  Crea una nuova persona «{name}»",
     "Who is this?": "Chi è?",
-    "<b>{faces}</b> that look like the same person. Untick the ones that don't belong, then type the name or ignore them. Double click to see the photo.":
-        "<b>{faces}</b> che sembrano della stessa persona. Togli la spunta a quelli che non c'entrano, poi scrivi il nome oppure ignorali. Doppio clic per vedere la foto.",
+    "<b>{faces}</b> that look like the same person. Click the ones that don't belong to leave them out, then type the name or ignore the selected ones. Double click to see the photo.":
+        "<b>{faces}</b> che sembrano della stessa persona. Fai clic su quelli che non c'entrano per toglierli, poi scrivi il nome oppure ignora quelli selezionati. Doppio clic per vedere la foto.",
     "Name of the person": "Nome della persona",
     "Assign the name": "Assegna il nome",
-    "Ignore these faces": "Ignora questi volti",
+    "Ignore the selected faces": "Ignora i volti selezionati",
+    "Ignore 1 face": "Ignora 1 volto",
+    "Ignore {n} faces": "Ignora {n} volti",
+    "{n} face selected of {total}": "{n} volto selezionato su {total}",
+    "{n} faces selected of {total}": "{n} volti selezionati su {total}",
     "They won't be suggested again (e.g. strangers in the background)":
         "Non verranno più proposti (es. sconosciuti sullo sfondo)",
     "No face selected.": "Nessun volto selezionato.",
@@ -674,8 +678,8 @@ TEXTS = {
     "To identify": "Da identificare",
     "The face recognition models are not available in this installation.":
         "I modelli per il riconoscimento dei volti non sono disponibili in questa installazione.",
-    "Everything happens on your computer: no photo or data is sent over the network. Double click a person to see their faces, a group to name it.":
-        "Tutto avviene sul tuo computer: nessuna foto o dato viene inviato in rete. Doppio clic su una persona per vederne i volti, su un gruppo per dargli un nome.",
+    "Everything happens on your computer: no photo or data is sent over the network. Double click a person to see their faces, a group to name it. To ignore more groups at once select them (Ctrl/⌘ or Shift + click) and right click.":
+        "Tutto avviene sul tuo computer: nessuna foto o dato viene inviato in rete. Doppio clic su una persona per vederne i volti, su un gruppo per dargli un nome. Per ignorare più gruppi insieme selezionali (Ctrl/⌘ o Maiusc + clic) e usa il tasto destro.",
     "Remove their faces…": "Togli i loro volti…",
     "1 analyzed photo is no longer in the library": "1 foto analizzata non è più nella libreria",
     "{n} analyzed photos are no longer in the library": "{n} foto analizzate non sono più nella libreria",

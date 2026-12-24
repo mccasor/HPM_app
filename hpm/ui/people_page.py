@@ -6,9 +6,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QSettings, QSize, QStringListModel, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDialog, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+                               QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -298,12 +298,28 @@ def face_icon(store: fc.FaceStore, face_id: int | None, size: int = 120) -> QIco
                            Qt.TransformationMode.SmoothTransformation).copy(0, 0, size, size))
 
 
-def face_list(size: int = 120, checkable: bool = False) -> QListWidget:
+def pick_icon(store: fc.FaceStore, face_id: int, size: int) -> QIcon:
+    """Icon for the lists where faces are left out: whole when selected, faded when not."""
+    whole = face_icon(store, face_id, size).pixmap(size, size)
+    faded = QPixmap(whole.size())
+    faded.setDevicePixelRatio(whole.devicePixelRatio())
+    faded.fill(Qt.GlobalColor.transparent)
+    p = QPainter(faded)
+    p.setOpacity(0.3)
+    p.drawPixmap(0, 0, whole)
+    p.end()
+    icon = QIcon()
+    icon.addPixmap(faded, QIcon.Mode.Normal)
+    icon.addPixmap(whole, QIcon.Mode.Selected)
+    return icon
+
+
+def face_list(size: int = 120, labels: bool = True) -> QListWidget:
     lw = QListWidget()
     lw.setObjectName("faceList")
     lw.setViewMode(QListView.ViewMode.IconMode)
     lw.setIconSize(QSize(size, size))
-    lw.setGridSize(QSize(size + 26, size + (44 if not checkable else 30)))
+    lw.setGridSize(QSize(size + 26, size + (44 if labels else 26)))
     lw.setResizeMode(QListView.ResizeMode.Adjust)
     lw.setMovement(QListView.Movement.Static)
     lw.setUniformItemSizes(True)
@@ -470,20 +486,22 @@ class NameFacesDialog(QDialog):
         self.service, self.provider = service, provider
         self.face_ids = face_ids
         store = service.store
-        head = QLabel(tr("<b>{faces}</b> that look like the same person. Untick the ones that don't belong, then "
-                         "type the name or ignore them. Double click to see the photo.",
+        head = QLabel(tr("<b>{faces}</b> that look like the same person. Click the ones that don't belong to leave "
+                         "them out, then type the name or ignore the selected ones. Double click to see the photo.",
                          faces=face_count(len(face_ids))))
         head.setWordWrap(True)
-        self.list = face_list(110, checkable=True)
+        self.list = face_list(110, labels=False)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # each click adds or removes
         for fid in face_ids:
-            it = QListWidgetItem(face_icon(store, fid, 110), "")
+            it = QListWidgetItem(pick_icon(store, fid, 110), "")
             it.setData(Qt.ItemDataRole.UserRole, fid)
-            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked)
             self.list.addItem(it)
-        self.list.itemDoubleClicked.connect(
-            lambda it: open_photo_of_face(store, self.face_ids, it.data(Qt.ItemDataRole.UserRole),
-                                          provider, service.tags, self))
+        self.list.selectAll()
+        self.list.itemDoubleClicked.connect(self._open_photo)
+        self.count = QLabel()
+        self.count.setObjectName("hint")
+        self.list.itemSelectionChanged.connect(self._sync_count)
+        self._sync_count()
         self.name = QLineEdit()
         self.name.setPlaceholderText(tr("Name of the person"))
         self.name.setCompleter(name_completer(service, self))
@@ -491,7 +509,7 @@ class NameFacesDialog(QDialog):
         assign = QPushButton(tr("Assign the name"))
         assign.setObjectName("primary")
         assign.clicked.connect(self._assign)
-        ignore = QPushButton(tr("Ignore these faces"))
+        ignore = QPushButton(tr("Ignore the selected faces"))
         ignore.setToolTip(tr("They won't be suggested again (e.g. strangers in the background)"))
         ignore.clicked.connect(self._ignore)
         cancel = QPushButton(tr("Close"))
@@ -501,6 +519,7 @@ class NameFacesDialog(QDialog):
         row.addWidget(assign)
         bottom = QHBoxLayout()
         bottom.addWidget(ignore)
+        bottom.addWidget(self.count)
         bottom.addStretch(1)
         bottom.addWidget(cancel)
         lay = QVBoxLayout(self)
@@ -510,12 +529,22 @@ class NameFacesDialog(QDialog):
         lay.addLayout(bottom)
         self.name.setFocus()
 
-    def checked(self) -> list[int]:
+    def chosen(self) -> list[int]:
         return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
-                if self.list.item(i).checkState() == Qt.CheckState.Checked]
+                if self.list.item(i).isSelected()]
+
+    def _sync_count(self):
+        n = len(self.list.selectedItems())
+        self.count.setText(trn(n, "{n} face selected of {total}", "{n} faces selected of {total}",
+                               total=self.list.count()))
+
+    def _open_photo(self, it):
+        it.setSelected(not it.isSelected())  # the first click of the two had changed it
+        open_photo_of_face(self.service.store, self.face_ids, it.data(Qt.ItemDataRole.UserRole), self.provider,
+                           self.service.tags, self)
 
     def _assign(self):
-        ids = self.checked()
+        ids = self.chosen()
         if not ids:
             QMessageBox.information(self, tr("People"), tr("No face selected."))
             return
@@ -523,7 +552,7 @@ class NameFacesDialog(QDialog):
             self.accept()
 
     def _ignore(self):
-        ids = self.checked()
+        ids = self.chosen()
         if ids:
             self.service.ignore(ids)
             self.accept()
@@ -746,6 +775,8 @@ class PeoplePage(QWidget):
         self.people.itemActivated.connect(self._open_person)
         self.unknown = face_list(130)
         self.unknown.itemActivated.connect(self._open_group)
+        self.unknown.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.unknown.customContextMenuRequested.connect(self._unknown_menu)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.people)
         self.stack.addWidget(self.unknown)
@@ -756,7 +787,8 @@ class PeoplePage(QWidget):
         self.missing.setObjectName("warn")
         self.missing.setVisible(not service.available())
         privacy = QLabel(tr("Everything happens on your computer: no photo or data is sent over the network. "
-                            "Double click a person to see their faces, a group to name it."))
+                            "Double click a person to see their faces, a group to name it. To ignore more groups at once "
+                            "select them (Ctrl/⌘ or Shift + click) and right click."))
         privacy.setObjectName("hint")
         privacy.setWordWrap(True)
 
@@ -940,6 +972,25 @@ class PeoplePage(QWidget):
     def _open_group(self, item):
         g = self._groups[item.data(Qt.ItemDataRole.UserRole)]
         run_modal(NameFacesDialog(self.service, g, self.library.provider, self.window()))
+
+    def _unknown_menu(self, pos):
+        """Right click on the groups to identify: it applies to all the selected ones."""
+        it = self.unknown.itemAt(pos)
+        if it is None:
+            return
+        if not it.isSelected():
+            self.unknown.clearSelection()
+            it.setSelected(True)
+        ids = [f for s in self.unknown.selectedItems() for f in self._groups[s.data(Qt.ItemDataRole.UserRole)]]
+        menu = QMenu(self)
+        menu.addAction(trn(len(ids), "Ignore 1 face", "Ignore {n} faces"), lambda: self._ignore_groups(ids))
+        menu.exec(self.unknown.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _ignore_groups(self, ids: list[int]):
+        self.service.ignore(ids)
+        self.refresh()
+        self.status.emit(trn(len(ids), "1 face ignored", "{n} faces ignored"))
 
     def _on_busy(self, busy: bool):
         """One analysis at a time: the one started by Organize blocks “Analyze” too."""
