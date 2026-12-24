@@ -16,11 +16,16 @@ from ..core.fsutil import inside, move_to_trash
 from ..core import thumbs
 from ..core.library import DateCache, Entry, changes_since, group_by_month, scan_library
 from ..core.media import month_name
+from ..core.search import SearchIndex, parse
 from ..core.tags import FAVORITE, tag_label, typed_name
 from ..core.private import is_private, make_private, make_public, private_dir
 from .export_dialog import Exporter
 from .grid import FolderItem, MediaGrid
-from .icons import album_icon, heart_icon, large_photo_icon, people_icon, small_photo_icon, tag_icon
+from .icons import (album_icon, heart_icon, large_photo_icon, people_icon, search_icon, small_photo_icon,
+                    tag_icon)
+from .map_view import MapView
+from .tiles import Tiles
+from .search_bar import SearchField
 from .tags_ui import FlowLayout, TagDialog, Tags
 from .tasks import Task
 from .thumbnails import ThumbnailProvider
@@ -31,6 +36,10 @@ from .widgets import ElidedLabel, photo_count, run_modal, segmented
 def del_key() -> str:
     """The key for the trash as the keyboard calls it: “delete” (⌫) on Macs, Del elsewhere."""
     return "⌘⌫" if sys.platform == "darwin" else tr("Del")
+
+
+def find_key() -> str:
+    return "⌘F" if sys.platform == "darwin" else "Ctrl+F"
 
 
 def trash_icon(px: int = 36) -> QIcon:
@@ -185,6 +194,7 @@ class LibraryPage(QWidget):
     status = Signal(str)
     deleted = Signal(list)  # files moved to the trash
     moved = Signal(list)    # [(from, to)]: files moved into or out of “private”
+    page_requested = Signal()  # from the Map: the Library must be shown
     analyze_requested = Signal(list)  # new photos in which to look for faces
     changed = Signal()      # the photos shown, or whether there is a library, have changed
 
@@ -194,6 +204,7 @@ class LibraryPage(QWidget):
         self.tags = tags
         self.faces = None  # FaceService, set by the main window
         self.provider = ThumbnailProvider(os.path.join(cache_dir, "thumbs"), self)
+        self.provider.tiles = Tiles(settings, cache_dir, self)
         self.dates = DateCache(os.path.join(cache_dir, "dates.sqlite"))
         self.root = ""
         self.entries: list[Entry] = []  # all of them, private included (needed by the Folders view)
@@ -211,6 +222,8 @@ class LibraryPage(QWidget):
         self.exporter.status.connect(self.status)
         self.exporter.done.connect(self._exported)
         self._by_key: dict[str, Entry] | None = None  # public photos by key, made when needed
+        self._search_index: SearchIndex | None = None  # the same for the search
+        self.searching = False  # the results of a search are shown instead of the view
 
         # top bar
         self.root_label = ElidedLabel(tr("No folder chosen"))
@@ -247,7 +260,10 @@ class LibraryPage(QWidget):
         self.trash_btn.setEnabled(False)
         self.trash_btn.clicked.connect(lambda: self.delete_selected())
         self.progress = QProgressBar()
-        self.progress.setFixedWidth(180)
+        self.progress.setFixedWidth(80)
+        policy = self.progress.sizePolicy()  # its room stays: appearing, it would widen the page and move the photos
+        policy.setRetainSizeWhenHidden(True)
+        self.progress.setSizePolicy(policy)
         self.progress.setTextVisible(False)
         self.progress.hide()
 
@@ -259,6 +275,16 @@ class LibraryPage(QWidget):
         bar.addSpacing(8)
         bar.addWidget(self.root_label, 1)
         bar.addWidget(self.progress)
+        bar.addSpacing(8)
+        self.search_btn = QToolButton()
+        self.search_btn.setObjectName("trashBtn")
+        self.search_btn.setIcon(search_icon())
+        self.search_btn.setIconSize(QSize(16, 16))
+        self.search_btn.setFixedSize(28, 28)
+        self.search_btn.setToolTip(tr("Search by name, folder, date, tag and person ({key})", key=find_key()))
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.clicked.connect(lambda: self.open_search())
+        bar.addWidget(self.search_btn)
         bar.addSpacing(8)
         self.view_count = QLabel()
         self.view_count.setObjectName("viewCount")
@@ -345,20 +371,24 @@ class LibraryPage(QWidget):
         tsplit.setSizes([240, 900])
         tags.changed.connect(self._fill_tags)
         tags.changed.connect(self._fill_albums)
+        tags.changed.connect(self._search_again)
+        self.search_grid = self._make_grid(True)
         file_events.changed.connect(self._file_changed)
 
         self.empty = QLabel(tr("Choose a folder to see your photos"))
         self.empty.setObjectName("emptyHint")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._make_map_view()
 
         self.stack = QStackedWidget()
-        for w in (up, self.all_grid, split, tsplit, self._make_albums_view(), self.empty):
+        for w in (up, self.all_grid, split, tsplit, self._make_albums_view(), self.search_grid, self.empty):
             self.stack.addWidget(w)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addLayout(bar)
+        lay.addWidget(self._make_search_bar())
         lay.addWidget(self._make_changes_bar())
         lay.addWidget(self._make_selection_bar())
         lay.addWidget(self.stack, 1)
@@ -366,7 +396,7 @@ class LibraryPage(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_T), self, activated=self.edit_selected_tags,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         mode = int(settings.value("library_mode", 1))
-        self.mode_group.button(mode).setChecked(True)
+        (self.mode_group.button(mode) or self.mode_group.button(1)).setChecked(True)
         self.stack.setCurrentWidget(self.empty)
         self._on_zoom(self.zoom.value())
         self._sync_controls()
@@ -374,7 +404,7 @@ class LibraryPage(QWidget):
     # ------------------------------------------------------------------
     def _sync_controls(self):
         """Without an open library, the commands that would do nothing are off."""
-        for w in (self.modes, self.zoom):
+        for w in (self.modes, self.zoom, self.search_btn):
             w.setEnabled(self.index is not None)
         self.refresh_btn.setEnabled(bool(self.root or self.unreachable))
 
@@ -501,7 +531,7 @@ class LibraryPage(QWidget):
         for seq in (QKeySequence(QKeySequence.StandardKey.Delete), QKeySequence("Ctrl+Backspace")):
             QShortcut(seq, g, activated=lambda g=g: self.delete_selected(g),
                       context=Qt.ShortcutContext.WidgetShortcut)
-        QShortcut(QKeySequence(Qt.Key.Key_Escape), g, activated=g.clearSelection,
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), g, activated=lambda g=g: self._escape(g),
                   context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Period), g, activated=lambda g=g: self.toggle_favorite(g),
                   context=Qt.ShortcutContext.WidgetShortcut)
@@ -518,9 +548,12 @@ class LibraryPage(QWidget):
                          trn(n, "1 photo removed from Favorites", "{n} photos removed from Favorites"))
 
     def _grids(self):
-        return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid, self.album_grid)
+        return (self.folder_grid, self.all_grid, self.date_grid, self.tag_grid, self.album_grid,
+                self.map_view.grid, self.search_grid)
 
     def current_grid(self) -> MediaGrid:
+        if self.searching:
+            return self.search_grid
         return self._grids()[max(0, self.mode_group.checkedId())]
 
     def edit_selected_tags(self, grid: MediaGrid | None = None):
@@ -668,12 +701,13 @@ class LibraryPage(QWidget):
             rows[g] = cur - above if cur >= 0 else -1
         self.entries = [e for e in self.entries if e.path not in gone]
         self.public = [e for e in self.public if e.path not in gone]
-        self._by_key = None
+        self._by_key = self._search_index = None
         self.index = FolderIndex(self.root, self.entries)
-        for g in (self.all_grid, self.date_grid, self.tag_grid, self.album_grid):
+        for g in self._grids()[1:]:
             g.model_.remove_paths(gone)
             if rows[g] >= 0:
                 self._select_row(g, rows[g])
+        self.map_view.set_entries(self.root, self.public)
         # folders: counts and covers change, but the view stays where it was
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value()
@@ -714,10 +748,11 @@ class LibraryPage(QWidget):
         new = Entry(path, old.date, mtime)
         self.entries = [new if e.path == path else e for e in self.entries]
         self.public = [new if e.path == path else e for e in self.public]
-        self._by_key = None
+        self._by_key = self._search_index = None
         self.index = FolderIndex(self.root, self.entries)
-        for g in (self.all_grid, self.date_grid, self.tag_grid, self.album_grid):
+        for g in self._grids()[1:]:
             g.model_.replace_entries({path: new})
+        self.map_view.set_entries(self.root, self.public)
         bar = self.folder_grid.verticalScrollBar()
         pos = bar.value()
         self.folder_grid.model_.set_items(self.index.items_in(self.folder))
@@ -863,7 +898,7 @@ class LibraryPage(QWidget):
     def _set_entries(self, entries: list[Entry]):
         self.entries = entries
         self.public = [e for e in entries if not is_private(e.path, self.root)]
-        self._by_key = None
+        self._by_key = self._search_index = None
         self.index = FolderIndex(self.root, entries)
         videos = sum(1 for e in self.public if e.is_video)
         self.status.emit(tr("{photos} photos and {videos} videos", photos=len(self.public) - videos, videos=videos))
@@ -884,18 +919,135 @@ class LibraryPage(QWidget):
         self._fill_tree(keep=cur.data(0, Qt.ItemDataRole.UserRole) if cur else None)
         self._fill_tags()
         self._fill_albums()
-        self.set_mode(self.mode_group.checkedId())
+        self.map_view.set_entries(self.root, self.public)
+        self._search_again()
+        self._show_view()
         self._sync_controls()
         self.changed.emit()
 
     def set_mode(self, mode: int):
         self.settings.setValue("library_mode", mode)
+        self.mode_group.button(mode).setChecked(True)
+        if not self.search_bar.isHidden():
+            self.close_search()
+        self._show_view()
+
+    def _show_view(self):
+        """The view chosen above, or the results of the search."""
         if not self.root:
             self.stack.setCurrentWidget(self.empty)
             return
-        self.stack.setCurrentIndex(mode)
+        if self.searching:
+            self.stack.setCurrentWidget(self.search_grid)
+        else:
+            self.stack.setCurrentIndex(self.mode_group.checkedId())
         self._update_trash()
         self._update_view_count()
+
+    # --- Map -------------------------------------------------------------
+    def _make_map_view(self):
+        """A page of its own in the main window, made here because its photos and what can be done with them
+        are those of the library."""
+        self.map_view = MapView(self.provider, self.dates, self._make_grid(True))
+        grid = self.map_view.grid
+        self.map_view.actions_requested.connect(lambda at: self._photo_menu(grid, grid.selected_entries()[0]).exec(at))
+        QShortcut(QKeySequence(Qt.Key.Key_T), self.map_view, activated=lambda: self.edit_selected_tags(grid),
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.changed.connect(self._sync_map)
+        self._sync_map()
+
+    def _sync_map(self):
+        if self.index is None:  # no library, being read or not reachable
+            self.map_view.info.setText(self.empty.text().split("\n")[0])
+
+    # --- Search ----------------------------------------------------------
+    def _make_search_bar(self) -> QWidget:
+        self.search_bar = QWidget()
+        self.search_bar.setObjectName("changesBar")
+        self.search_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.search_field = SearchField(self._tag_names, self._persons)
+        self.search_field.search.connect(self._search)
+        self.search_field.leave.connect(self.close_search)
+        self.search_field.to_results.connect(self._focus_results)
+        self.search_count = QLabel()
+        close_b = QPushButton(tr("Close  (Esc)"))
+        close_b.setProperty("compact", True)
+        close_b.clicked.connect(self.close_search)
+        l = QHBoxLayout(self.search_bar)
+        l.setContentsMargins(16, 6, 16, 6)
+        l.setSpacing(12)
+        l.addWidget(self.search_field, 1)
+        l.addWidget(self.search_count)
+        l.addWidget(close_b)
+        self.search_bar.hide()
+        return self.search_bar
+
+    def _tag_names(self) -> list[str]:
+        """The tags of the photos shown: not those only used in other libraries or for private photos."""
+        names = (self.tag_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.tag_list.count()))
+        return [n for n in names if n]
+
+    def _persons(self) -> set[str]:
+        """Names (without case) of the tags that are people."""
+        return {p.label.casefold() for p in self.faces.store.persons()} if self.faces is not None else set()
+
+    def open_search(self):
+        if self.index is None:
+            self.status.emit(tr("First choose a folder"))
+            return
+        self.search_bar.show()
+        self.search_field.setFocus()
+        self.search_field.selectAll()
+
+    def close_search(self):
+        """Back to the view of before, as it was."""
+        self.search_bar.hide()
+        self.search_field.reset()
+        self.searching = False
+        self.search_count.setText("")
+        if self.search_grid.model_.items:
+            self.search_grid.set_items([])
+        self._show_view()
+        self.current_grid().setFocus()
+
+    def _search(self, text: str, keep_view: bool = False):
+        terms = parse(text)
+        if self.search_bar.isHidden() or self.index is None:
+            return
+        was, self.searching = self.searching, bool(terms)
+        if terms:
+            if self._search_index is None:
+                self._search_index = SearchIndex(self.root, self.public, self.tags.key)
+            items = self._search_index.search(terms, self.tags.all_names(), self.tags.paths_with)
+            self.search_count.setText(photo_count(len(items)) if items else tr("No photos found"))
+            if keep_view:
+                self.search_grid.update_items(items)
+            elif items != self.search_grid.model_.items:
+                self.search_grid.set_items(items)
+        else:
+            self.search_count.setText("")
+        if was != self.searching:
+            self._show_view()
+
+    def _search_again(self):
+        """The photos or their tags have changed: the results too, but they stay where they were."""
+        if self.searching:
+            self._search(self.search_field.text(), keep_view=True)
+
+    def _focus_results(self):
+        grid = self.search_grid
+        if self.searching and grid.model_.items:
+            grid.setFocus()
+            if not grid.currentIndex().isValid():
+                grid.setCurrentIndex(grid.model_.index(0))
+
+    def _escape(self, grid: MediaGrid):
+        if grid.selectedIndexes():
+            grid.clearSelection()
+        elif grid is self.map_view.grid:
+            self.map_view.close_group()
+        elif self.searching:
+            self.close_search()
 
     # --- Folders ---------------------------------------------------------
     def open_folder(self, folder: str):
@@ -981,7 +1133,7 @@ class LibraryPage(QWidget):
         none_item = QListWidgetItem(QIcon(blank), tr("Untagged   ({n})", n=untagged))
         none_item.setData(Qt.ItemDataRole.UserRole, "")
         self.tag_list.addItem(none_item)
-        persons = {p.label.casefold() for p in self.faces.store.persons()} if self.faces is not None else set()
+        persons = self._persons()
         for name in sorted(counts, key=lambda n: (n != FAVORITE, n.casefold())):
             icon = heart_icon() if name == FAVORITE else people_icon() if name.casefold() in persons else tag_icon()
             it = QListWidgetItem(icon, f"{tag_label(name)}   ({counts[name]})")
@@ -1326,12 +1478,16 @@ class LibraryPage(QWidget):
             return
         from .grid import ItemRole
         it = idx.data(ItemRole)
+        if isinstance(it, Entry) and not grid.selectionModel().isSelected(idx):
+            from PySide6.QtCore import QItemSelectionModel
+            grid.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        self._photo_menu(grid, it).exec(grid.viewport().mapToGlobal(pos))
+
+    def _photo_menu(self, grid: MediaGrid, it) -> QMenu:
+        """What can be done with the selected photos (`it` is the one clicked) or with a folder."""
         path = it.path
         menu = QMenu(self)
         if isinstance(it, Entry):
-            if not grid.selectionModel().isSelected(idx):
-                from PySide6.QtCore import QItemSelectionModel
-                grid.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             n = len(grid.selected_entries())
             menu.addAction(tr("Open"), lambda: self._activate(grid, it))
             fav = all(self.tags.is_favorite(e.path) for e in grid.selected_entries())
@@ -1354,12 +1510,13 @@ class LibraryPage(QWidget):
         else:
             menu.addAction(tr("Open folder"), lambda: self.open_folder(path))
         menu.addAction(tr("Show in folder"), lambda: reveal_in_file_manager(path))
-        if isinstance(it, Entry) and self.mode_group.checkedId() != 0:
+        if isinstance(it, Entry) and (
+                grid is self.map_view.grid or self.searching or self.mode_group.checkedId() != 0):
             act = QAction(tr("Go to the folder in HPM"), menu)
             act.triggered.connect(lambda: (self.mode_group.button(0).setChecked(True), self.set_mode(0),
-                                           self.open_folder(it.folder)))
+                                           self.open_folder(it.folder), self.page_requested.emit()))
             menu.addAction(act)
-        menu.exec(grid.viewport().mapToGlobal(pos))
+        return menu
 
     def keyPressEvent(self, e):
         # Backspace (alone) goes to the parent folder in Folders; the trash needs ⌘⌫ or Del, so a key

@@ -79,7 +79,7 @@ TEXTS = {
     "no longer there: moved or deleted": "non c'è più: spostato o eliminato",
     "stays together with “{name}”": "resta insieme a “{name}”",
     "Home": "Home",
-    "Home, Library, Organize, People, Duplicates": "Home, Libreria, Organizza, Persone, Duplicati",
+    "Home, Library, Map, Organize, People, Duplicates": "Home, Libreria, Mappa, Organizza, Persone, Duplicati",
     "the export": "l'esportazione",
     "Slideshow": "Presentazione",
     "Slideshow of every year": "Presentazione di tutti gli anni",
@@ -247,6 +247,52 @@ TEXTS = {
     "{msg}\n\nYou can download the new version from the release page.":
         "{msg}\n\nPuoi scaricare la nuova versione dalla pagina della versione.",
     "Close": "Chiudi",
+    # search
+    "Search the library": "Cerca nella libreria",
+    "Searches by name, folder, date, tag and person": "Cerca per nome, cartella, data, etichetta e persona",
+    "Search by name, folder, date, tag and person ({key})":
+        "Cerca per nome, cartella, data, etichetta e persona ({key})",
+    "E.g. Anna August 2023 sea": "Es. Anna agosto 2023 mare",
+    "Name, folder, date (2023, August 2023, 12/08/2023), tag or person. With more words, all of them must be found.":
+        "Nome, cartella, data (2023, agosto 2023, 12/08/2023), etichetta o persona. Con più parole devono valere tutte.",
+    "Close  (Esc)": "Chiudi  (Esc)",
+    "No photos found": "Nessuna foto trovata",
+    # map
+    "Map": "Mappa",
+    "Near {city}": "Vicino a {city}",
+    "Shows where it was taken": "Mostra dove è stata scattata",
+    "Its position is not known": "La posizione di questa foto non è nota",
+    "Position of {name}": "Posizione di {name}",
+    "Centre": "Centra",
+    "Actions…": "Azioni…",
+    "What can be done with the selected photos": "Cosa si può fare con le foto selezionate",
+    "This map is approximate. To see the streets, turn on the online map in Settings → Map.":
+        "Questa mappa è approssimativa. Per vedere le strade attiva la mappa online in Impostazioni → Mappa.",
+    "The online map can't be reached: this is the simple one":
+        "La mappa online non è raggiungibile: questa è quella semplice",
+    "Use the online map": "Usa la mappa online",
+    "It shows streets and place names, to see exactly where a photo was taken. It needs an Internet connection and sends data to OpenStreetMap: which areas of the map you look at, so where your photos were taken, and your IP address.":
+        "Mostra strade e nomi dei luoghi, per vedere esattamente dove è stata scattata una foto. Richiede una connessione a Internet e invia dati a OpenStreetMap: le zone della mappa che guardi, quindi dove sono state scattate le foto, e il tuo indirizzo IP.",
+    "When it is off, HPM uses its own map: simpler, it works without a connection and sends nothing.":
+        "Quando è disattivata, HPM usa la sua mappa: più semplice, funziona senza connessione e non invia nulla.",
+    "Online map": "Mappa online",
+    "Turn on the online map? Some data will be sent over the Internet.":
+        "Attivare la mappa online? Verranno inviati dei dati su Internet.",
+    "Every time you look at a map, HPM asks OpenStreetMap for the area shown. OpenStreetMap receives:\n• the areas you look at, so where your photos were taken: the more you zoom in, the more precisely\n• your IP address and the name and version of the app\n\nThe photos, their names, the people and the tags are never sent. The areas seen are also kept on this computer, and deleted when you turn the online map off.":
+        "Ogni volta che guardi una mappa, HPM chiede a OpenStreetMap la zona mostrata. OpenStreetMap riceve:\n• le zone che guardi, quindi dove sono state scattate le foto: più ingrandisci, più con precisione\n• il tuo indirizzo IP e il nome e la versione dell'app\n\nLe foto, i loro nomi, le persone e le etichette non vengono mai inviati. Le zone viste restano anche su questo computer, e vengono cancellate quando disattivi la mappa online.",
+    "Turn on": "Attiva",
+    "Zoom in": "Ingrandisci",
+    "Zoom out": "Riduci",
+    "Show all": "Mostra tutto",
+    "{n} photo on the map": "{n} foto sulla mappa",
+    "{n} photos on the map": "{n} foto sulla mappa",
+    "{n} without position": "{n} senza posizione",
+    "Reading the positions…": "Lettura delle posizioni…",
+    "Reading the positions… {done}/{total}": "Lettura delle posizioni… {done}/{total}",
+    "Wheel, + and −": "Rotella, + e −",
+    "Drag, or arrows": "Trascina, o frecce",
+    "Moves the map": "Sposta la mappa",
+    "Shows all the photos": "Mostra tutte le foto",
     "Update ready": "Aggiornamento pronto",
     "{app} {version} is ready.": "{app} {version} è pronto.",
     "Restart now to use it. If you choose “On exit”, the new version is installed when you close the app and will be active the next time you open it.":

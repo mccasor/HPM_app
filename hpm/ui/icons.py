@@ -117,6 +117,25 @@ def album_icon() -> QIcon:
     return _icon(draw)
 
 
+def search_icon() -> QIcon:
+    def draw(p, u, _c):
+        p.drawEllipse(QPointF(10.5 * u, 10.5 * u), 6.5 * u, 6.5 * u)
+        p.drawLine(QPointF(15.5 * u, 15.5 * u), QPointF(20.5 * u, 20.5 * u))
+    return _icon(draw)
+
+
+def map_icon() -> QIcon:
+    """The pin of the maps."""
+    def draw(p, u, _c):
+        path = QPainterPath(QPointF(12 * u, 21 * u))
+        path.cubicTo(8 * u, 16.5 * u, 5.5 * u, 13 * u, 5.5 * u, 9.5 * u)
+        path.arcTo(QRectF(5.5 * u, 3 * u, 13 * u, 13 * u), 180, -180)
+        path.cubicTo(18.5 * u, 13 * u, 16 * u, 16.5 * u, 12 * u, 21 * u)
+        p.drawPath(path)
+        p.drawEllipse(QPointF(12 * u, 9.5 * u), 2.3 * u, 2.3 * u)
+    return _icon(draw)
+
+
 def play_icon() -> QIcon:
     def draw(p, u, color):
         p.setBrush(QColor(color))

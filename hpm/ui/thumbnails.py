@@ -46,6 +46,7 @@ class ThumbnailProvider(QObject):
     def __init__(self, cache_dir: str, parent=None):
         super().__init__(parent)
         self.cache_dir = cache_dir
+        self.tiles = None  # Tiles, set by the Library: the maps that show these photos draw them
         os.makedirs(cache_dir, exist_ok=True)
         self._mem: OrderedDict[str, QPixmap] = OrderedDict()
         self._mem_bytes = 0

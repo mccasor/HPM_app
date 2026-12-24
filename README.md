@@ -9,6 +9,12 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - *Slideshow* shows the photos full screen, one every five seconds; videos play to the end. Space pauses it, the arrows move, Esc closes. It is also in the viewer (`S`).
 - In *File → Settings → General* you can choose to start from the Library instead.
 
+**Map**
+- A page of its own: the photos and videos of the library that have a GPS position, grouped when they are close, with the name of the nearest city. A click on a group shows its photos, a double click zooms in. The positions are read the first time you open the map, then only for new or modified files. Private photos are not shown.
+- In the viewer, *Map* (`M`) shows where the open photo was taken.
+- The map is bundled with the app and deliberately simple (borders, coasts, lakes, main cities): it works without a network and no position leaves the computer.
+- **Online map**, off by default: *File → Settings → Map* turns on the [OpenStreetMap](https://www.openstreetmap.org/copyright) one, with streets and place names. HPM warns first about what is sent: the areas of the map you look at (so where the photos were taken, the more precisely the more you zoom in), your IP address and the name and version of the app; never photos, names, people or tags. Turning it off deletes the areas kept on the computer.
+
 **Organize**
 - Choose the folder to take the photos from (with or without subfolders) and the destination folder.
 - The shooting date is taken, in this order, from: EXIF (JPEG/HEIC/PNG), video metadata (`com.apple.quicktime.creationdate`, then `mvhd`), the date in the file name (`IMG_20230512_…`, `IMG-20230512-WA…`) and finally the file date.
@@ -30,7 +36,8 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - **Private photos**: *Move to private* puts them in the library's `private` folder. They no longer appear in the general views or in People: you only see them by opening that folder in *Folders*.
 - The full-screen viewer has arrows, wheel zoom, dragging, `F` for full screen and video playback. Tags are on the right of the photo, in a panel that opens and closes from the tab showing how many there are. There is also "Show in folder".
 - At startup the last folder used is opened again, including the subfolder in *Folders*, and HPM reports the files that are **new or missing** since the last opening, with the list (private photos are not included). If the folder is on a disconnected drive, connect it and press *Refresh*: tags and faces are kept. *Analyze the new ones* looks for faces only in the added photos.
-- Thumbnails and dates are cached, so later openings are immediate.
+- **Search** (Ctrl/⌘+F) by name, folder, date, tag and person together, e.g. `Anna August 2023 sea`: with more words, all of them must be found. Dates can be written as `2023`, `August`, `August 2023`, `12 August`, `12/08/2023`; capital letters and accents don't matter. The existing tags and people are suggested while typing. *Esc* goes back to the view of before. Private photos are not found.
+- Thumbnails, dates and positions are cached, so later openings are immediate.
 
 **Duplicates**
 - *Look for duplicates* checks a folder (the library, if you don't choose another one) without organizing anything. Identical files and similar photos are shown in groups: you tick the ones to keep and, after a confirmation, the others go to the trash. Their tags are added to the photos kept in the same group. Private photos are left out, unless you choose that folder.
@@ -62,6 +69,8 @@ python tools/fetch_models.py   # face models (only once, ~39 MB)
 python main.py
 python -m pytest -q
 ```
+
+The map data (`assets/map.npz`) come from [Natural Earth](https://www.naturalearthdata.com/), public domain; `tools/make_map.py` prepares them again.
 
 Texts are written in English in the code, inside `tr("…")` (or `trn(n, "1 …", "{n} …")` for plurals). The Italian ones are in `hpm/locales/it.py`, with the English text as key: a test fails if a translation is missing or no longer used.
 

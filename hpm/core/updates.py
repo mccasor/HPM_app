@@ -1,6 +1,7 @@
 """Checking for and downloading updates from the public GitHub releases.
 
-These are the only network requests of the app and they send no personal data: a GET to the public
+With the online map (off unless the user turns it on: ui/tiles.py), these are the only network requests of
+the app. They send no personal data: a GET to the public
 releases API and, if the user asks for it, the download of the file of the new version, whose SHA-256
 is compared with the one declared by GitHub before using it."""
 

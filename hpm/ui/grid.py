@@ -445,10 +445,13 @@ class MediaGrid(QListView):
 
     def _relayout(self):
         w = self.viewport().width()
+        bar = self.verticalScrollBar()
+        if not bar.isVisibleTo(self):  # Qt leaves room for it even when there are few photos
+            w -= self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, bar)
         if w <= 0:
             return
         cols = max(1, round(w / self.target_size))
-        cell = max(60, w // cols)
+        cell = max(60, (w - 1) // cols)  # if the row fills the width exactly, Qt moves the last photo down
         if cell != self.delegate.cell:
             self.delegate.cell = cell
             self.setGridSize(QSize(cell, cell))

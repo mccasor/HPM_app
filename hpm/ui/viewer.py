@@ -65,9 +65,11 @@ FULL_SIDE = 6000  # longest side of the photo at full resolution (only for zoomi
 
 class _Loader(QObject):
     loaded = Signal(str, QImage, bool)  # path, image, at full resolution
+    placed = Signal(str, object)  # path, (latitude, longitude) or None
 
     def __init__(self):
         super().__init__()
+        self.current = ""
         self.wanted: set[str] = set()    # photos still useful (current and nearby)
         self.versions: dict[str, int] = {}  # photos modified while the viewer is open
         self.pending: set[str] = set()   # already queued: they are not decoded twice
@@ -92,6 +94,24 @@ class _LoadJob(QRunnable):
         if not self.full:
             self.relay.pending.discard(self.path)
         self.relay.loaded.emit(self.path, img, self.full)
+
+
+class _PlaceJob(QRunnable):
+    """Reads where the photo was taken, not to keep the window waiting."""
+
+    def __init__(self, path: str, relay: _Loader):
+        super().__init__()
+        self.path, self.relay = path, relay
+
+    def run(self):
+        if self.path != self.relay.current:  # scrolling fast
+            return
+        from ..core.media import media_place
+        try:
+            place = media_place(self.path)
+        except Exception:
+            place = None
+        self.relay.placed.emit(self.path, place)
 
 
 class ImageCanvas(QWidget):
@@ -268,6 +288,8 @@ class Viewer(QDialog):
         self.entries, self.index, self.provider = entries, index, provider
         self.relay = _Loader()   # no parent: running jobs can finish even after closing
         self.relay.loaded.connect(self._on_loaded)
+        self.relay.placed.connect(self._on_placed)
+        self.place: tuple[float, float] | None = None  # where the current photo was taken
         # photos decoded at screen size (not at full resolution: 6 photos of 24 MP took ~500 MB);
         # the full resolution is loaded only to zoom the current one
         self._cache: dict[str, QImage] = {}
@@ -303,6 +325,8 @@ class Viewer(QDialog):
         play_b.setIconSize(QSize(16, 16))
         play_b.setToolTip(tr("Slideshow (S)"))
         play_b.clicked.connect(self.start_slideshow)
+        self.map_b = QPushButton(tr("Map"))
+        self.map_b.clicked.connect(self.show_map)
         reveal = QPushButton(tr("Show in folder"))
         reveal.clicked.connect(lambda: reveal_in_file_manager(self.current.path))
         open_b = QPushButton(tr("Open with…"))
@@ -330,7 +354,8 @@ class Viewer(QDialog):
         top.addWidget(self.title, 1)
         top.addWidget(self.counter)
         top.addSpacing(8)
-        for b in (prev_b, next_b, play_b, self.fav_b, self.rot_l, self.rot_r, reveal, open_b):
+        for b in (prev_b, next_b, play_b, self.fav_b, self.rot_l, self.rot_r, self.map_b, reveal,
+                  open_b):
             # no focus: arrows, Space and T stay with the viewer's shortcuts, no button “steals” them
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             top.addWidget(b)
@@ -361,7 +386,7 @@ class Viewer(QDialog):
                         (Qt.Key.Key_End, lambda: self.go(len(self.entries) - 1)),
                         (Qt.Key.Key_Space, self._space), (Qt.Key.Key_F, self._toggle_full),
                         (Qt.Key.Key_S, self.start_slideshow),
-                        (Qt.Key.Key_T, self.edit_tags), (Qt.Key.Key_Period, self.toggle_favorite),
+                        (Qt.Key.Key_T, self.edit_tags), (Qt.Key.Key_M, self.show_map), (Qt.Key.Key_Period, self.toggle_favorite),
                         ("Ctrl+R", lambda: self.rotate(False)), ("Ctrl+Alt+R", lambda: self.rotate(True))):
             QShortcut(QKeySequence(key), self, activated=fn)
         # slideshow: only the photo with its date, and the next one after a few seconds
@@ -476,6 +501,9 @@ class Viewer(QDialog):
         self.index = max(0, min(len(self.entries) - 1, i))
         e = self.current
         self._update_title()
+        self._on_placed(e.path, None)
+        self.relay.current = e.path
+        QThreadPool.globalInstance().start(_PlaceJob(e.path, self.relay), 1)
         self.counter.setText(f"{self.index + 1} / {len(self.entries)}")
         if self.video:
             self.video.stop()
@@ -513,6 +541,18 @@ class Viewer(QDialog):
                 QThreadPool.globalInstance().start(_LoadJob(n.path, self.relay, self.screen_side),
                                                    1 if n is e else 0)
         self._slide_shown(False)
+
+    def _on_placed(self, path: str, place):
+        if path == self.current.path:
+            self.place = place
+            self.map_b.setEnabled(place is not None)
+            self.map_b.setToolTip(tr("Shows where it was taken") + " (M)" if place else tr("Its position is not known"))
+
+    def show_map(self):
+        if self.place is None or self.slideshow:
+            return
+        from .map_view import PhotoMapDialog
+        run_modal(PhotoMapDialog(self.current, self.place, self.provider, self))
 
     def toggle_favorite(self):
         if self.tags is None or not self.entries:
@@ -615,6 +655,7 @@ class Viewer(QDialog):
     def done(self, r):
         # Esc goes through reject()/done() and not closeEvent: the video must be stopped here
         self.relay.wanted = set()
+        self.relay.current = ""
         self._next_slide.stop()
         if self.video:
             self.video.stop()

@@ -24,7 +24,7 @@ from .ui.duplicates_page import DuplicatesPage
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
-from .ui.icons import home_icon, duplicates_icon, library_icon, organize_icon, people_icon
+from .ui.icons import home_icon, duplicates_icon, library_icon, map_icon, organize_icon, people_icon
 from .ui.home_page import HomePage
 from .ui.settings_dialog import SettingsDialog
 from .ui.style import Style, style_sheet
@@ -39,6 +39,7 @@ REMIND_AFTER = 24 * 3600  # after “Later”, the same version is announced aga
 def shortcuts() -> list:
     return [
         (tr("Library"), [
+            (f"{CMD}F", tr("Searches by name, folder, date, tag and person")),
             (tr("Double click / Enter"), tr("Opens the photo")),
             ("T", tr("Tags of the selected photos")),
             (".", tr("Adds to or removes from Favorites")),
@@ -54,13 +55,19 @@ def shortcuts() -> list:
             (f"{CMD}R", tr("Rotates left")),
             ("⌥⌘R" if MAC else "Ctrl+Alt+R", tr("Rotates right")),
             ("T", tr("Tags")),
+            ("M", tr("Shows where it was taken")),
             ("F", tr("Full screen")),
             ("S", tr("Slideshow (Space pauses it)")),
             (tr("Wheel / double click"), "Zoom"),
             ("Esc", tr("Closes")),
         ]),
+        (tr("Map"), [
+            (tr("Wheel, + and −"), "Zoom"),
+            (tr("Drag, or arrows"), tr("Moves the map")),
+            ("0", tr("Shows all the photos")),
+        ]),
         (tr("Window"), [
-            (f"{CMD}1 … {CMD}5", tr("Home, Library, Organize, People, Duplicates")),
+            (f"{CMD}1 … {CMD}6", tr("Home, Library, Map, Organize, People, Duplicates")),
             (f"{CMD}O", tr("Choose the library folder")),
             (f"{CMD}," if MAC else "Ctrl+,", tr("Settings")),
         ]),
@@ -180,6 +187,7 @@ class MainWindow(QMainWindow):
         self.library.deleted.connect(self._after_delete)
         self.library.moved.connect(self._after_move)
         self.library.analyze_requested.connect(self._analyze_new)
+        self.library.page_requested.connect(lambda: self.show_page(self.library))
         self.faces.changed.connect(self.library.sync_analyze)
         self.faces.busy_changed.connect(self.library.sync_analyze)
 
@@ -187,12 +195,13 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(18, 18))
-        for text, icon in ((tr("Home"), home_icon()), (tr("Library"), library_icon()), (tr("Organize"), organize_icon()),
-                           (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon())):
+        for text, icon in ((tr("Home"), home_icon()), (tr("Library"), library_icon()), (tr("Map"), map_icon()),
+                           (tr("Organize"), organize_icon()), (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon())):
             QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.home)
         self.pages.addWidget(self.library)
+        self.pages.addWidget(self.library.map_view)
         self.pages.addWidget(self.organize)
         self.pages.addWidget(self.people)
         self.pages.addWidget(self.duplicates)
@@ -276,7 +285,10 @@ class MainWindow(QMainWindow):
         action(file_m, tr("Exit"), self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole)
 
         view_m = mb.addMenu(tr("View"))
-        for i, name in enumerate((tr("Home"), tr("Library"), tr("Organize"), tr("People"), tr("Duplicates"))):
+        action(view_m, tr("Search the library"), self._search_library, QKeySequence.StandardKey.Find)
+        view_m.addSeparator()
+        for i, name in enumerate((tr("Home"), tr("Library"), tr("Map"), tr("Organize"), tr("People"),
+                                  tr("Duplicates"))):
             action(view_m, name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
 
         help_m = mb.addMenu(tr("Help"))
@@ -310,6 +322,10 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(i)
         if self.pages.currentWidget() is self.duplicates:
             self.duplicates.suggest_folder(self.library.root)
+
+    def _search_library(self):
+        self.show_page(self.library)
+        self.library.open_search()
 
     def _choose_library(self):
         self.show_page(self.library)
@@ -349,6 +365,7 @@ class MainWindow(QMainWindow):
     def show_settings(self, section: int = SettingsDialog.GENERAL):
         dlg = SettingsDialog(self.settings, self.backups, section, self)
         dlg.exec()
+        self.library.provider.tiles.sync()
         lang, restore = dlg.language, dlg.restore
         dlg.deleteLater()
         if restore:
@@ -667,7 +684,7 @@ class MainWindow(QMainWindow):
         # stop everything and wait for the threads to finish before closing the databases
         tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task,
                               self.install_task, self.backups.task, self.restore_task,
-                              self.library.exporter.task) if t]
+                              self.library.exporter.task, self.library.map_view.task) if t]
         if self.update_task:  # not waited for: the site may be slow to answer
             self.update_task.blockSignals(True)
         for t in tasks:

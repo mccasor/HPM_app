@@ -1,15 +1,16 @@
-"""Settings window, in sections: general, updates, backup. Changes are saved at once."""
+"""Settings window, in sections: general, map, updates, backup. Changes are saved at once."""
 from __future__ import annotations
 
 import os
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QToolButton,
+                               QFormLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..core import backup
 from ..i18n import LANGUAGES, language, tr
+from . import tiles
 from .backup_service import BackupService
 from .widgets import ElidedLabel, segmented
 
@@ -24,7 +25,7 @@ def _hint(text: str) -> QLabel:
 class SettingsDialog(QDialog):
     """After it closes, `language` is the one chosen and `restore` tells whether a restore was asked."""
 
-    GENERAL, UPDATES, BACKUP = range(3)
+    GENERAL, MAP, UPDATES, BACKUP = range(4)
 
     def __init__(self, settings: QSettings, backups: BackupService, section: int = GENERAL, parent=None):
         super().__init__(parent)
@@ -36,8 +37,8 @@ class SettingsDialog(QDialog):
 
         self.sections = QButtonGroup(self)
         self.pages = QStackedWidget()
-        for i, (name, page) in enumerate(((tr("General"), self._general()), (tr("Updates"), self._updates()),
-                                          (tr("Backup"), self._backup()))):
+        for i, (name, page) in enumerate(((tr("General"), self._general()), (tr("Map"), self._map()),
+                                          (tr("Updates"), self._updates()), (tr("Backup"), self._backup()))):
             b = QToolButton()
             b.setText(name)
             b.setCheckable(True)
@@ -81,6 +82,47 @@ class SettingsDialog(QDialog):
         form.addRow("", _hint(tr("If you change it, the window is reopened when you close the settings.")))
         form.addRow(tr("Page shown at startup"), self.start)
         return w
+
+    def _map(self) -> QWidget:
+        self.online = QCheckBox(tr("Use the online map"))
+        self.online.setChecked(self.settings.value(tiles.SETTING, False, type=bool))
+        self.online.toggled.connect(self._set_online)
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(self.online)
+        lay.addWidget(_hint(tr("It shows streets and place names, to see exactly where a photo was taken. It needs an "
+                               "Internet connection and sends data to OpenStreetMap: which areas of the map you look "
+                               "at, so where your photos were taken, and your IP address.")))
+        lay.addWidget(_hint(tr("When it is off, HPM uses its own map: simpler, it works without a connection and "
+                               "sends nothing.")))
+        lay.addStretch(1)
+        return w
+
+    def _set_online(self, on: bool):
+        if on and not self._confirm_online():
+            self.online.blockSignals(True)
+            self.online.setChecked(False)
+            self.online.blockSignals(False)
+            return
+        self.settings.setValue(tiles.SETTING, on)
+
+    def _confirm_online(self) -> bool:
+        box = QMessageBox(QMessageBox.Icon.Warning, tr("Online map"),
+                          tr("Turn on the online map? Some data will be sent over the Internet."), parent=self)
+        box.setInformativeText(tr(
+            "Every time you look at a map, HPM asks OpenStreetMap for the area shown. OpenStreetMap receives:\n"
+            "• the areas you look at, so where your photos were taken: the more you zoom in, the more precisely\n"
+            "• your IP address and the name and version of the app\n\n"
+            "The photos, their names, the people and the tags are never sent. The areas seen are also kept on this "
+            "computer, and deleted when you turn the online map off."))
+        ok = box.addButton(tr("Turn on"), QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is ok
 
     def _updates(self) -> QWidget:
         self.auto = QCheckBox(tr("Automatically check for updates"))

@@ -49,9 +49,21 @@ def run(report_path: str, samples: list[str]) -> int:
         return f"norm {norm:.2f}"
     check("face recognition", embedding)
 
+    def city():  # the data of the map are bundled
+        from .core.geo import World
+        world = World.get()
+        return world.city_name(world.nearest_cities([(43.77, 11.25)])[0][0])
+    check("map", city)
+
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
+    def tls():  # the online map uses https with the libraries of the system
+        from PySide6.QtNetwork import QSslSocket
+        if not QSslSocket.supportsSsl():
+            raise RuntimeError(f"not available: {QSslSocket.availableBackends()}")
+        return QSslSocket.activeBackend()
+    check("https", tls)
     check("QtMultimedia", lambda: __import__("PySide6.QtMultimedia", fromlist=["x"]).QMediaPlayer(app) and "ok")
 
     for s in samples:

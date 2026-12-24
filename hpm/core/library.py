@@ -44,6 +44,7 @@ class DateCache:
             DROP TABLE IF EXISTS dates;
             CREATE TABLE IF NOT EXISTS shot_dates (path TEXT PRIMARY KEY, mtime REAL, size INTEGER,
                                                    taken TEXT);
+            CREATE TABLE IF NOT EXISTS places (path TEXT PRIMARY KEY, mtime REAL, lat REAL, lon REAL);
             CREATE TABLE IF NOT EXISTS seen_roots (root TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS seen_files (root TEXT, key TEXT, path TEXT, PRIMARY KEY (root, key));
         """)
@@ -74,8 +75,24 @@ class DateCache:
         if not paths:
             return
         with self._lock:
-            self._db.executemany("DELETE FROM shot_dates WHERE path = ?", [(p,) for p in paths])
+            for table in ("shot_dates", "places"):
+                self._db.executemany(f"DELETE FROM {table} WHERE path = ?", [(p,) for p in paths])
             self._db.commit()
+
+    # --- where the photos were taken ---
+    def places_under(self, root: str) -> dict[str, tuple[float, float | None, float | None]]:
+        """{path: (mtime, latitude, longitude)}; without coordinates if the file doesn't have them."""
+        prefix = os.path.join(os.path.abspath(root), "")
+        with self._lock:
+            rows = self._db.execute("SELECT path, mtime, lat, lon FROM places WHERE substr(path, 1, ?) = ?",
+                                    (len(prefix), prefix)).fetchall()
+        return {p: (m, lat, lon) for p, m, lat, lon in rows}
+
+    def store_places(self, rows: list[tuple[str, float, float | None, float | None]]):
+        if rows:
+            with self._lock:
+                self._db.executemany("INSERT OR REPLACE INTO places VALUES (?, ?, ?, ?)", rows)
+                self._db.commit()
 
     # --- files of the last opening (to report new and missing ones) ---
     def last_seen(self, root: str) -> dict[str, str] | None:
@@ -148,7 +165,8 @@ def scan_library(root: str, cache: DateCache | None = None,
             progress(i + 1, len(files))
     if cache:
         cache.store(fresh)
-        cache.forget(list(known))  # files that are gone
+        now = {p for p, _, _ in files}
+        cache.forget(list(known) + [p for p in cache.places_under(root) if p not in now])  # files that are gone
     entries.sort(key=lambda e: (e.date, e.name), reverse=True)
     return entries
 

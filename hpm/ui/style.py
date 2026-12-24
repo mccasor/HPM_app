@@ -75,7 +75,7 @@ QPushButton#crumb:disabled { background: transparent; color: rgba(255, 255, 255,
 
 #segmented { background: rgba(255, 255, 255, 0.08); border-radius: 14px; }
 QToolButton#segment { background: transparent; border: 1px solid transparent; border-radius: 12px;
-    padding: 0 14px; min-height: 22px; max-height: 22px; color: rgba(255, 255, 255, 0.75); }
+    padding: 0 9px; min-height: 22px; max-height: 22px; color: rgba(255, 255, 255, 0.75); }
 QToolButton#segment:checked { background: rgba(255, 255, 255, 0.24); color: #ffffff; font-weight: 600; }
 QToolButton#segment:hover:!checked { color: #ffffff; }
 QToolButton#segment:focus { border-color: #0a84ff; }
@@ -206,6 +206,11 @@ QPushButton#chipBtn:hover { background: transparent; color: #ffffff; }
 QPushButton#suggestion { background: rgba(255, 255, 255, 0.08); border: 1px solid transparent; border-radius: 12px;
     padding: 0 12px; min-height: 22px; color: rgba(255, 255, 255, 0.75); }
 QPushButton#suggestion:hover { background: rgba(255, 214, 10, 0.16); color: #ffd60a; }
+
+#mapHead { background: #1e1e1e; }
+#mapHead QLabel { background: transparent; }
+#mapCredit { background: rgba(255, 255, 255, 0.85); font-size: 11px; padding: 1px 6px; }
+#mapNotice { background: rgba(20, 20, 22, 0.88); color: #ffffff; border-radius: 8px; padding: 6px 10px; }
 
 #faceList { background: transparent; border: none; outline: 0; }
 #faceList::item { border-radius: 12px; padding: 6px; color: rgba(255, 255, 255, 0.85); }

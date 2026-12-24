@@ -27,7 +27,7 @@ with open(f"models/{RECOGNIZER_FILE}", "rb") as src, open(f"build/{RECOGNIZER_SM
 a = Analysis(
     ["main.py"],
     pathex=["."],
-    datas=[("assets/icon.png", "assets"),
+    datas=[("assets/icon.png", "assets"), ("assets/map.npz", "assets"),
            ("models/face_detection_yunet_2023mar.onnx", "models"),
            (f"build/{RECOGNIZER_SMALL}", "models")],
     hiddenimports=["pillow_heif", "send2trash", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "cv2"],
@@ -42,12 +42,13 @@ a.binaries = [b for b in a.binaries if "_avif" not in b[0]]
 # Parts of Qt that only come with plugins the app doesn't use (it uses QtCore/Gui/Widgets/Multimedia):
 # - imageformats/qpdf -> QtPdf
 # - platforminputcontexts (virtual keyboard) -> QtVirtualKeyboard, QtQuick, QtQml*, QtOpenGL
-# - tls, networkinformation, generic (TUIO touch): Qt networking, not used (updates use urllib)
+# - networkinformation, generic (TUIO touch): not used
+# - tls: the online map needs it, but with the libraries of the system: the OpenSSL backend isn't needed
 # - opengl32sw (software OpenGL) and qdirect2d: Windows only, the app doesn't use OpenGL
 # QtNetwork stays: QtMultimedia depends on it. The files are called QtPdf on macOS and Qt6Pdf on Windows.
 QT_UNUSED = (
     "QtPdf", "libqpdf", "QtQuick", "QtQml", "QtVirtualKeyboard", "QtOpenGL",
-    "plugins/platforminputcontexts", "plugins/tls", "plugins/networkinformation", "plugins/generic",
+    "plugins/platforminputcontexts", "opensslbackend", "certonlybackend", "plugins/networkinformation", "plugins/generic",
     "opengl32sw", "plugins/platforms/qdirect2d",
 )
 

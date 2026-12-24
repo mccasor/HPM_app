@@ -102,6 +102,7 @@ def exif_date(path: str | os.PathLike) -> datetime | None:
 
 _QT_EPOCH = datetime(1904, 1, 1)
 _APPLE_DATE_KEY = b"com.apple.quicktime.creationdate"
+_APPLE_PLACE_KEY = b"com.apple.quicktime.location.ISO6709"
 _ISO_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})")
 
 
@@ -126,7 +127,8 @@ def _atoms(f, start: int, end: int):
         pos += size
 
 
-def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
+def _apple_value(f, meta_start: int, meta_end: int, key: bytes) -> str | None:
+    """Text of one of the metadata with a name ('keys' atom) that Apple puts in the videos."""
     # MP4-style 'meta' has 4 version/flag bytes before its children, QuickTime-style doesn't
     f.seek(meta_start + 4)
     if f.read(4) == b"hdlr":
@@ -144,23 +146,25 @@ def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
                 keys.append(f.read(max(0, ksize - 8)))
         elif kind == b"ilst":
             ilst = (s, e)
-    if _APPLE_DATE_KEY not in keys or not ilst:
+    if key not in keys or not ilst:
         return None
-    wanted = keys.index(_APPLE_DATE_KEY) + 1
+    wanted = keys.index(key) + 1
     for kind, s, e in _atoms(f, *ilst):
         if struct.unpack(">I", kind)[0] != wanted:
             continue
         for dkind, ds, de in _atoms(f, s, e):
             if dkind == b"data":
                 f.seek(ds + 8)  # type + language
-                m = _ISO_DATE.search(f.read(min(64, de - ds - 8)).decode("utf-8", "ignore"))
-                if m:
-                    try:
-                        dt = datetime(*map(int, m.groups()))  # local time of the shot
-                    except ValueError:
-                        return None
-                    return plausible(dt)
+                return f.read(max(0, min(64, de - ds - 8))).decode("utf-8", "ignore")
     return None
+
+
+def _apple_creation_date(f, meta_start: int, meta_end: int) -> datetime | None:
+    m = _ISO_DATE.search(_apple_value(f, meta_start, meta_end, _APPLE_DATE_KEY) or "")
+    try:
+        return plausible(datetime(*map(int, m.groups()))) if m else None  # local time of the shot
+    except ValueError:
+        return None
 
 
 def _mvhd_date(f, s: int) -> datetime | None:
@@ -206,6 +210,67 @@ def video_date(path: str | os.PathLike) -> datetime | None:
             return mvhd
     except (OSError, struct.error, IndexError):
         return None
+
+
+_GPS_IFD = 0x8825
+_ISO_PLACE = re.compile(r"([+-]\d{2}(?:\.\d+)?)([+-]\d{3}(?:\.\d+)?)")
+
+
+def _valid_place(lat: float, lon: float) -> tuple[float, float] | None:
+    """(0, 0) is what some cameras write when they don't know the position; NaN fails the comparisons."""
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+        return None
+    return round(lat, 6), round(lon, 6)
+
+
+def exif_place(path: str | os.PathLike) -> tuple[float, float] | None:
+    """(latitude, longitude) from the GPS metadata of a photo."""
+    try:
+        with Image.open(path) as img:
+            gps = img.getexif().get_ifd(_GPS_IFD)
+
+        def degrees(value, ref, negative):
+            d, m, s = (list(map(float, value)) + [0.0, 0.0])[:3]
+            ref = ref.decode("ascii", "ignore") if isinstance(ref, bytes) else str(ref or "")
+            return (d + m / 60 + s / 3600) * (-1 if ref.strip("\x00 ").upper() == negative else 1)
+
+        if 2 not in gps or 4 not in gps:
+            return None
+        return _valid_place(degrees(gps[2], gps.get(1), "S"), degrees(gps[4], gps.get(3), "W"))
+    except Exception:  # noqa: BLE001 - damaged metadata: no position
+        return None
+
+
+def video_place(path: str | os.PathLike) -> tuple[float, float] | None:
+    """(latitude, longitude) of MP4/MOV files: Apple metadata, or the '©xyz' atom of the Android phones."""
+    if ext_of(path) not in {".mov", ".mp4", ".m4v", ".3gp"}:
+        return None
+    try:
+        with open(path, "rb") as f:
+            moov = next(((s, e) for k, s, e in _atoms(f, 0, os.fstat(f.fileno()).st_size) if k == b"moov"), None)
+            texts = []
+            for kind, s, e in list(_atoms(f, *moov)) if moov else ():
+                if kind == b"meta":
+                    texts.append(_apple_value(f, s, e, _APPLE_PLACE_KEY))
+                elif kind == b"udta":
+                    for uk, us, ue in list(_atoms(f, s, e)):
+                        if uk == b"meta":
+                            texts.append(_apple_value(f, us, ue, _APPLE_PLACE_KEY))
+                        elif uk == b"\xa9xyz":
+                            f.seek(us + 4)  # length + language
+                            texts.append(f.read(max(0, min(64, ue - us - 4))).decode("ascii", "ignore"))
+            for text in texts:
+                m = _ISO_PLACE.match(text or "")
+                if m:
+                    return _valid_place(float(m[1]), float(m[2]))
+    except (OSError, struct.error, IndexError, ValueError):
+        pass
+    return None
+
+
+def media_place(path: str | os.PathLike) -> tuple[float, float] | None:
+    """Where the photo or video was taken, if it says so."""
+    return video_place(path) if is_video(path) else exif_place(path)
 
 
 def filename_date(path: str | os.PathLike) -> datetime | None:
