@@ -18,6 +18,8 @@ _SAMPLE = 64 * 1024
 # special tag: the heart on photos. This is the name saved in the database, whatever the language:
 # to show it use tag_label, to read what the user typed use typed_name
 FAVORITE = "Preferiti"
+# photos remembered: suggested to be discarded but kept by the user; imported from a card
+KEPT, IMPORTED = "kept", "imported"
 
 
 def tag_label(name: str) -> str:
@@ -77,6 +79,7 @@ class TagStore:
                 key TEXT NOT NULL, fp TEXT, seq INTEGER NOT NULL,
                 PRIMARY KEY (album, key));
             CREATE INDEX IF NOT EXISTS album_photos_key ON album_photos(key);
+            CREATE TABLE IF NOT EXISTS remembered (what TEXT NOT NULL, fp TEXT NOT NULL, PRIMARY KEY (what, fp));
         """)
         self._db.commit()
         self._migrate_keys(db_path)
@@ -506,6 +509,18 @@ class TagStore:
                     self._db.execute("UPDATE photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
                     self._db.execute("UPDATE album_photos SET fp = ? WHERE key = ?", (fp, self.key(p)))
             self._db.commit()
+
+    # --- photos recognized by their content, wherever they are ------------------
+    def remember(self, what: str, fingerprints: Iterable[str | None]):
+        """`what`: KEPT or IMPORTED."""
+        with self._lock:
+            self._db.executemany("INSERT OR IGNORE INTO remembered VALUES (?, ?)",
+                                 [(what, fp) for fp in fingerprints if fp])
+            self._db.commit()
+
+    def remembered(self, what: str) -> set[str]:
+        with self._lock:
+            return {fp for (fp,) in self._db.execute("SELECT fp FROM remembered WHERE what = ?", (what,))}
 
     def copy_to(self, path: str):
         """Copy of the database, for the backup."""

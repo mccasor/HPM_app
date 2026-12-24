@@ -123,6 +123,16 @@ class FolderField(QWidget):
         self.edit.setText(t)
 
 
+class LibraryFolderField(FolderField):
+    """Proposes the open library, unless the user has chosen another folder."""
+    _suggested = ""  # put in the field by the app, not typed by the user
+
+    def suggest(self, root: str):
+        if root and self.text() in ("", self._suggested):
+            self.setText(root)
+            self._suggested = root
+
+
 class OrganizePage(QWidget):
     status = Signal(str)
     organized = Signal(str, str)  # source and destination folders, when the work is done

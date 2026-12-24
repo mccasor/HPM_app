@@ -35,7 +35,7 @@ _CROP = re.compile(r"faces/(\d+\.jpg)")
 
 # settings worth saving. Not the others: some only make sense on their computer (window position, backup
 # folder), and on macOS QSettings also lists the preferences of the system
-_SETTINGS = ("org/", "dup/", "export/", "faces/", "library_", "thumb_size", "updates/auto", "start_page")
+_SETTINGS = ("org/", "dup/", "discard/", "export/", "faces/", "library_", "thumb_size", "updates/auto", "start_page")
 _PATH_SETTINGS = ("library_folder", "org/source", "org/dest", "export/folder")
 
 

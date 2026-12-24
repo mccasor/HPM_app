@@ -21,7 +21,7 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - Templates for subfolders and file names, with the placeholders `{year}` `{month}` `{month_name}` `{day}` `{hour}` `{minute}` `{second}` `{name}` `{tag}` `{n}`. The default is `{year}/{month_name}` + `{month_name}_{year}`. The Italian placeholders (`{anno}`, `{mese}`, `{mese_nome}`…) work too, whatever the language of the app. Month names are written in the language of the app.
 - You can also organize by **tag**: `{year}/{tag}` or `{year}/{month_name}/{tag}`. Photos without tags go in a folder of your choice (default `Untagged`). A photo with several tags only goes in the folder of the first tag added, with no copies taking up space, and in the Library it appears under all its tags. Before organizing you can tag the source photos with *Tag the photos to organize…*.
 - Files can be moved or copied. No file is ever overwritten. Before starting, a summary shows how many photos and videos there are, their size, the folders to be created and whether there is enough free space.
-- Long tasks (here, in the Library, in People and in Duplicates) show the time left.
+- Long tasks (here, in the Library, in People, in Duplicates, in To discard and in Import) show the time left.
 - Duplicates are searched for: both identical files and similar photos (perceptual hash), also comparing them with those already in the destination. For each group you tick the ones to keep, even more than one. Those not kept stay where they are or go to the trash.
 - *Undo the last organization…* puts the files back where they were, with their previous names, even after closing HPM; tags and faces follow them. If the files had been copied, the copies go to the trash. Files modified or moved in the meantime, or whose previous place is taken, are left alone and listed in the report. The folders created are removed only if empty; duplicates sent to the trash don't come back by themselves.
 
@@ -41,6 +41,19 @@ A desktop app to organize and browse your photos locally, in the style of Google
 
 **Duplicates**
 - *Look for duplicates* checks a folder (the library, if you don't choose another one) without organizing anything. Identical files and similar photos are shown in groups: you tick the ones to keep and, after a confirmation, the others go to the trash. Their tags are added to the photos kept in the same group. Private photos are left out, unless you choose that folder.
+
+**To discard**
+- Looks for **blurry or shaken photos** and **screenshots** in a folder (the library, if you don't choose another one). They are shown in two separate lists, with nothing selected: a click chooses the ones to throw away, a double click shows them large. After a confirmation they go to the trash.
+- A photo is judged by its sharpest area, so a background out of focus on purpose doesn't matter; skies, walls and dark photos, where nothing can be said, are not suggested. You can choose how blurry a photo must be.
+- Screenshots are recognized by their name, by what the phone writes in them or by the size of a screen without camera data.
+- *Keep the selected ones* remembers your choice: those photos are not suggested again, even if you rename or move them. Favorites and private photos are left out.
+
+**Import**
+- Connect an SD card or a USB stick: HPM recognizes it (a notice appears at the bottom right for those of cameras) and shows only the photos and videos **not imported yet**, already selected. A click leaves out the ones you don't want.
+- They are always copied, never moved, with the folders and names chosen in Organize: nothing on the card is changed or deleted.
+- The files already in the library are recognized by their content, even with another name; those imported once are not suggested again, even if you deleted them.
+- If the card is taken out during the copy no file is left halfway: connect it again and look for the new photos to go on.
+- RAW files and the other formats that HPM can't open are not imported: it says how many there are, so that you don't erase them. To import from a phone, copy its photos to a folder first and choose *Another folder…*.
 
 **People (face recognition)**
 - *Analyze the library* looks for faces in the photos, only in the new or modified ones. If you turn on *Recognize faces* in Organize, the analysis runs before organizing.

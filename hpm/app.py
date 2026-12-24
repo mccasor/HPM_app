@@ -20,11 +20,13 @@ from .core import backup, undo_organize
 from .core.fsutil import inside
 from .core.media import format_date
 from .ui.backup_service import BackupService
+from .ui.discard_page import DiscardPage
 from .ui.duplicates_page import DuplicatesPage
+from .ui.import_page import ImportPage
 from .ui.library_page import LibraryPage
 from .ui.organize_page import OrganizePage
 from .ui.people_page import FaceService, PeoplePage
-from .ui.icons import home_icon, duplicates_icon, library_icon, map_icon, organize_icon, people_icon
+from .ui.icons import discard_icon, home_icon, duplicates_icon, import_icon, library_icon, map_icon, organize_icon, people_icon
 from .ui.home_page import HomePage
 from .ui.settings_dialog import SettingsDialog
 from .ui.style import Style, style_sheet
@@ -67,7 +69,7 @@ def shortcuts() -> list:
             ("0", tr("Shows all the photos")),
         ]),
         (tr("Window"), [
-            (f"{CMD}1 … {CMD}6", tr("Home, Library, Map, Organize, People, Duplicates")),
+            (f"{CMD}1 … {CMD}8", tr("Home, Library, Map, Organize, People, Duplicates, To discard, Import")),
             (f"{CMD}O", tr("Choose the library folder")),
             (f"{CMD}," if MAC else "Ctrl+,", tr("Settings")),
         ]),
@@ -179,7 +181,15 @@ class MainWindow(QMainWindow):
         self.people = PeoplePage(self.faces, self.library)
         self.duplicates = DuplicatesPage(self.library.provider, self.settings, self.tags, self.faces)
         self.duplicates.status.connect(self.statusBar().showMessage)
-        self.duplicates.trashed.connect(self._after_duplicates)
+        self.duplicates.trashed.connect(self._after_trash)
+        self.discard = DiscardPage(self.library.provider, self.settings, self.tags, self.faces)
+        self.discard.status.connect(self.statusBar().showMessage)
+        self.discard.trashed.connect(self._after_trash)
+        self.importer = ImportPage(self.library.provider, self.settings, self.tags, self.faces)
+        self.importer.status.connect(self.statusBar().showMessage)
+        self.importer.imported.connect(lambda root: self._after_organize(root, root))
+        self.importer.organize_requested.connect(lambda: self.show_page(self.organize))
+        self.importer.card_found.connect(self._sync_card_notice)
         self.people.status.connect(self.statusBar().showMessage)
         self.library.status.connect(self.statusBar().showMessage)
         self.organize.status.connect(self.statusBar().showMessage)
@@ -196,7 +206,8 @@ class MainWindow(QMainWindow):
         self.nav.setFixedWidth(190)
         self.nav.setIconSize(QSize(18, 18))
         for text, icon in ((tr("Home"), home_icon()), (tr("Library"), library_icon()), (tr("Map"), map_icon()),
-                           (tr("Organize"), organize_icon()), (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon())):
+                           (tr("Organize"), organize_icon()), (tr("People"), people_icon()), (tr("Duplicates"), duplicates_icon()),
+                           (tr("To discard"), discard_icon()), (tr("Import"), import_icon())):
             QListWidgetItem(icon, text, self.nav)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.home)
@@ -205,6 +216,8 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.organize)
         self.pages.addWidget(self.people)
         self.pages.addWidget(self.duplicates)
+        self.pages.addWidget(self.discard)
+        self.pages.addWidget(self.importer)
         self.nav.currentRowChanged.connect(self._show_page)
 
         central = QWidget()
@@ -226,6 +239,12 @@ class MainWindow(QMainWindow):
         self.backup_notice.setCursor(Qt.CursorShape.PointingHandCursor)
         self.backup_notice.clicked.connect(lambda: self.show_settings(SettingsDialog.BACKUP))
         self.backup_notice.hide()
+        self.card_notice = QPushButton()  # a camera card has been connected
+        self.card_notice.setObjectName("cardNotice")
+        self.card_notice.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.card_notice.clicked.connect(lambda: self.show_page(self.importer))
+        self.card_notice.hide()
+        self.statusBar().addPermanentWidget(self.card_notice)
         self.statusBar().addPermanentWidget(self.backup_notice)
         self.statusBar().addPermanentWidget(self.version_label)
         self.update_task: Task | None = None
@@ -288,7 +307,7 @@ class MainWindow(QMainWindow):
         action(view_m, tr("Search the library"), self._search_library, QKeySequence.StandardKey.Find)
         view_m.addSeparator()
         for i, name in enumerate((tr("Home"), tr("Library"), tr("Map"), tr("Organize"), tr("People"),
-                                  tr("Duplicates"))):
+                                  tr("Duplicates"), tr("To discard"), tr("Import"))):
             action(view_m, name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
 
         help_m = mb.addMenu(tr("Help"))
@@ -320,8 +339,13 @@ class MainWindow(QMainWindow):
 
     def _show_page(self, i: int):
         self.pages.setCurrentIndex(i)
-        if self.pages.currentWidget() is self.duplicates:
-            self.duplicates.suggest_folder(self.library.root)
+        page = self.pages.currentWidget()
+        if page in (self.duplicates, self.discard):
+            page.suggest_folder(self.library.root)
+
+    def _sync_card_notice(self, name: str):
+        self.card_notice.setText(tr("{name} connected: import the photos", name=name))
+        self.card_notice.setVisible(bool(name))
 
     def _search_library(self):
         self.show_page(self.library)
@@ -630,7 +654,7 @@ class MainWindow(QMainWindow):
         if any(inside(folder, root) or inside(root, folder) for folder in (source, dest)):
             self.library.load(root, quiet=True)
 
-    def _after_duplicates(self, paths: list[str]):
+    def _after_trash(self, paths: list[str]):
         root = self.library.root
         if root and any(inside(p, root) for p in paths):
             self.library.load(root, quiet=True)
@@ -660,6 +684,10 @@ class MainWindow(QMainWindow):
             work.append(tr("the face analysis"))
         if self.duplicates.task and self.duplicates.task.running():
             work.append(tr("the duplicate check"))
+        if self.discard.running():
+            work.append(tr("the search for photos to discard"))
+        if self.importer.running():
+            work.append(tr("the import of the photos"))
         if self.library.exporter.task and self.library.exporter.task.running():
             work.append(tr("the export"))
         if self.install_task and self.install_task.running():
@@ -682,7 +710,9 @@ class MainWindow(QMainWindow):
                 e.ignore()   # the window stays open and the task goes on
                 return
         # stop everything and wait for the threads to finish before closing the databases
+        self.importer.stop()
         tasks = [t for t in (self.organize.task, self.people.task, self.duplicates.task, self.library.task,
+                              self.discard.task, self.importer.task,
                               self.install_task, self.backups.task, self.restore_task,
                               self.library.exporter.task, self.library.map_view.task) if t]
         if self.update_task:  # not waited for: the site may be slow to answer
@@ -697,6 +727,8 @@ class MainWindow(QMainWindow):
             # what has already been done stays: tags, albums and faces must follow those files
             self.organize.saver.save_interrupted()
             self.duplicates.saver.save_interrupted()
+            self.discard.saver.save_interrupted()
+            self.importer.saver.save_interrupted()
             self.faces.save_interrupted()
         finally:
             QApplication.restoreOverrideCursor()

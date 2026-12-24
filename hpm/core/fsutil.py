@@ -193,6 +193,8 @@ def transfer(src: str, dst: str, copy: bool):
     part = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.hpm-part")
     try:
         shutil.copy2(src, part)
+        if os.path.getsize(part) != os.path.getsize(src):  # e.g. a card taken out halfway
+            raise OSError(errno.EIO, tr("the copy is not complete"), src)
         if os.path.exists(dst):
             raise FileExistsError(dst)
         os.replace(part, dst)

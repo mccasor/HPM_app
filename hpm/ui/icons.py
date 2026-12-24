@@ -161,6 +161,25 @@ def duplicates_icon() -> QIcon:
     return _icon(draw)
 
 
+def discard_icon() -> QIcon:
+    """A photo with a cross."""
+    def draw(p, u, _c):
+        p.drawRoundedRect(QRectF(3.5 * u, 4.5 * u, 17 * u, 15 * u), 2 * u, 2 * u)
+        p.drawLine(QPointF(9 * u, 9 * u), QPointF(15 * u, 15 * u))
+        p.drawLine(QPointF(15 * u, 9 * u), QPointF(9 * u, 15 * u))
+    return _icon(draw)
+
+
+def import_icon() -> QIcon:
+    """An arrow going down into a tray."""
+    def draw(p, u, _c):
+        p.drawLine(QPointF(12 * u, 3.5 * u), QPointF(12 * u, 14.5 * u))
+        p.drawPolyline([QPointF(7.5 * u, 10 * u), QPointF(12 * u, 14.5 * u), QPointF(16.5 * u, 10 * u)])
+        p.drawPolyline([QPointF(3.5 * u, 14 * u), QPointF(3.5 * u, 20 * u), QPointF(20.5 * u, 20 * u),
+                        QPointF(20.5 * u, 14 * u)])
+    return _icon(draw)
+
+
 def heart_path(r: QRectF) -> QPainterPath:
     """Heart inscribed in the rectangle `r` (for Favorites)."""
     x, y, w, h = r.x(), r.y(), r.width(), r.height()

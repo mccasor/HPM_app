@@ -79,7 +79,6 @@ TEXTS = {
     "no longer there: moved or deleted": "non c'è più: spostato o eliminato",
     "stays together with “{name}”": "resta insieme a “{name}”",
     "Home": "Home",
-    "Home, Library, Map, Organize, People, Duplicates": "Home, Libreria, Mappa, Organizza, Persone, Duplicati",
     "the export": "l'esportazione",
     "Slideshow": "Presentazione",
     "Slideshow of every year": "Presentazione di tutti gli anni",
@@ -766,4 +765,94 @@ TEXTS = {
     "All the faces found, their embeddings, the people and the people's tags on the photos will be deleted.\nThe photos are not touched. This can't be undone.":
         "Verranno cancellati tutti i volti trovati, le loro impronte, le persone e le etichette delle persone sulle foto.\nLe foto non vengono toccate. L'operazione non si può annullare.",
     "Face data deleted": "Dati dei volti cancellati",
+    # photos to discard, import
+    "1 file was already imported and is not shown.": "1 file era già stato importato e non viene mostrato.",
+    "{n} files were already imported and are not shown.":
+        "{n} file erano già stati importati e non vengono mostrati.",
+    "1 new file. Choose what to import.": "1 file nuovo. Scegli cosa importare.",
+    "{n} new files. Choose what to import.": "{n} file nuovi. Scegli cosa importare.",
+    "Another folder…": "Un'altra cartella…",
+    "Blurry": "Sfocate",
+    "Blurry (recommended)": "Sfocate (consigliato)",
+    "Only the very blurry ones": "Solo quelle molto sfocate",
+    "Slightly blurry too": "Anche quelle poco sfocate",
+    "Blurry or shaken photos": "Foto sfocate o mosse",
+    "How blurry": "Quanto sfocate",
+    "Look for": "Cerca",
+    "What to look for": "Cosa cercare",
+    "Blurry: {blurry} · screenshots: {shots}. Choose what to throw away.":
+        "Sfocate: {blurry} · screenshot: {shots}. Scegli cosa buttare.",
+    "Change in Organize…": "Cambia in Organizza…",
+    "Folders and names of the new files are those of the Organize page":
+        "Cartelle e nomi dei nuovi file sono quelli della pagina Organizza",
+    "Checking the photos": "Controllo delle foto",
+    "Choose what to look for: blurry photos, screenshots or both.":
+        "Scegli cosa cercare: foto sfocate, screenshot o entrambi.",
+    "Connect a card or choose a valid folder.": "Collega una scheda o scegli una cartella valida.",
+    "Connect an SD card or a USB stick: only the photos and videos not imported yet are copied to the library. The card is never modified. To import from a phone, copy its photos to a folder first.":
+        "Collega una scheda SD o una chiavetta: nella libreria vengono copiati solo le foto e i video non ancora importati. La scheda non viene mai modificata. Per importare da un telefono, copia prima le sue foto in una cartella.",
+    "Copy to the library": "Copia nella libreria",
+    "Could not be read:": "Non è stato possibile leggere:",
+    "Deselect all": "Deseleziona tutte",
+    "Done: 1 file imported": "Fatto: 1 file importato",
+    "Done: {n} files imported": "Fatto: {n} file importati",
+    "Done: 1 photo moved to the trash": "Fatto: 1 foto spostata nel Cestino",
+    "Done: {n} photos moved to the trash": "Fatto: {n} foto spostate nel Cestino",
+    "First choose the library folder, from File → Choose the library folder.":
+        "Scegli prima la cartella della libreria, da File → Scegli la cartella della libreria.",
+    "Folder with the photos to import": "Cartella con le foto da importare",
+    "From the card to the library": "Dalla scheda alla libreria",
+    "Home, Library, Map, Organize, People, Duplicates, To discard, Import":
+        "Home, Libreria, Mappa, Organizza, Persone, Duplicati, Da scartare, Importa",
+    "Import": "Importa",
+    "Import from": "Importa da",
+    "Import the photos": "Importa le foto",
+    "Import the selected ones…": "Importa quelle selezionate…",
+    "Keep the selected ones": "Tieni quelle selezionate",
+    "They leave this list and will not be suggested again":
+        "Escono da questo elenco e non verranno più proposte",
+    "Look for new photos": "Cerca le foto nuove",
+    "Looking for new photos": "Ricerca delle foto nuove",
+    "Look for photos to discard": "Cerca le foto da scartare",
+    "Looks for blurry photos and screenshots in a folder. You decide which ones to throw away: nothing goes to the trash without your confirmation. Favorites and private photos are left out.":
+        "Cerca in una cartella le foto sfocate e gli screenshot. Decidi tu quali buttare: niente va nel Cestino senza la tua conferma. I Preferiti e le foto private restano fuori.",
+    "Move 1 photo ({size}) to the trash?": "Spostare nel Cestino 1 foto ({size})?",
+    "Move {n} photos ({size}) to the trash?": "Spostare nel Cestino {n} foto ({size})?",
+    "Move to the trash…": "Sposta nel Cestino…",
+    "New photos and videos: <b>{n}</b>, all selected. <b>Click</b> the ones you don't want, double click to see them large. Nothing is deleted from the card.":
+        "Foto e video nuovi: <b>{n}</b>, tutti selezionati. Fai <b>clic</b> su quelli che non vuoi, doppio clic per vederli in grande. Dalla scheda non viene cancellato niente.",
+    "No library chosen yet": "Nessuna libreria scelta",
+    "No photos found in this folder.": "Nessuna foto trovata in questa cartella.",
+    "No photos or videos to import found.": "Nessuna foto o video da importare.",
+    "Nothing new to import: 1 file was already in the library.":
+        "Niente di nuovo da importare: 1 file era già stato importato.",
+    "Nothing new to import: {n} files were already in the library.":
+        "Niente di nuovo da importare: {n} file erano già stati importati.",
+    "Nothing to discard (1 photo checked).": "Niente da scartare (1 foto controllata).",
+    "Nothing to discard ({n} photos checked).": "Niente da scartare ({n} foto controllate).",
+    "Nothing was deleted from the card.": "Dalla scheda non è stato cancellato niente.",
+    "Nothing was moved to the trash.": "Niente è stato spostato nel Cestino.",
+    "Photos in the trash:": "Foto nel Cestino:",
+    "Photos to discard": "Foto da scartare",
+    "Screenshots": "Screenshot",
+    "Selected: 1 file of {total} · {size}": "Selezionati: 1 file di {total} · {size}",
+    "Selected: {n} files of {total} · {size}": "Selezionati: {n} file di {total} · {size}",
+    "Still to import: {left}. Press “Look for new photos” to go on.":
+        "Ancora da importare: {left}. Premi «Cerca le foto nuove» per continuare.",
+    "The card was removed before the end: connect it again and press “Look for new photos” to import the other {left}.":
+        "La scheda è stata tolta prima della fine: ricollegala e premi «Cerca le foto nuove» per importare gli altri file ({left}).",
+    "The card was removed. Connect it again and retry.": "La scheda è stata tolta. Ricollegala e riprova.",
+    "These are only suggestions: a photo can be blurry on purpose. <b>Click</b> the ones to throw away, double click to see them large. The ones you <b>keep</b> will not be suggested again.":
+        "Sono solo suggerimenti: una foto può essere sfocata apposta. Fai <b>clic</b> su quelle da buttare, doppio clic per vederle in grande. Quelle che <b>tieni</b> non verranno più proposte.",
+    "This folder is already in the library: there is nothing to import.":
+        "Questa cartella è già nella libreria: non c'è niente da importare.",
+    "To discard": "Da scartare",
+    "Warning: 1 file will not be imported because HPM can't open it ({kinds}). Don't erase the card before copying it by hand.":
+        "Attenzione: 1 file non verrà importato perché HPM non può aprirlo ({kinds}). Non cancellare la scheda prima di averlo copiato a mano.",
+    "Warning: {n} files will not be imported because HPM can't open them ({kinds}). Don't erase the card before copying them by hand.":
+        "Attenzione: {n} file non verranno importati perché HPM non può aprirli ({kinds}). Non cancellare la scheda prima di averli copiati a mano.",
+    "the copy is not complete": "la copia non è completa",
+    "the import of the photos": "l'importazione delle foto",
+    "the search for photos to discard": "la ricerca delle foto da scartare",
+    "{name} connected: import the photos": "{name} collegata: importa le foto",
 }
