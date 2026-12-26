@@ -13,6 +13,7 @@ from . import duplicates, naming
 from .tags import tag_label
 from .fsutil import compare_key, inside, same_path, transfer, trash
 from .media import file_date, filename_date, image_size, is_video, iter_media, media_date
+from .private import excluded
 from .undo_organize import Journal
 
 Progress = Callable[..., None]  # (phase, done, total[, (work done, total work)])
@@ -83,7 +84,7 @@ class Result:
 def scan(root: str, recursive: bool, in_dest: bool, skip: str | None, progress: Progress | None,
           cancelled: Callable[[], bool] | None, phase: str, exclude: tuple[str, ...] = ()) -> list[MediaItem]:
     paths = [p for p in iter_media(root, recursive)
-             if not (skip and inside(p, skip)) and not any(inside(p, x) for x in exclude)]
+             if not (skip and inside(p, skip)) and not excluded(p, root, exclude)]
     items = []
     for i, p in enumerate(paths):
         if cancelled and cancelled():

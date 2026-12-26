@@ -5,10 +5,11 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 
-from PySide6.QtCore import (QLibraryInfo, QLocale, QSettings, QSize, QStandardPaths, Qt, QTimer, QTranslator, QUrl,
-                            Signal)
+from PySide6.QtCore import (QLibraryInfo, QLocale, QSettings, QSize, QStandardPaths, Qt, QTimer, QTranslator, QtMsgType,
+                            QUrl, Signal, qInstallMessageHandler)
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 
 from . import __version__
 from .i18n import LANGUAGES, language, set_language, tr
-from .core import backup, undo_organize
+from .core import backup, crashlog, undo_organize
 from .core.fsutil import inside
 from .core.media import format_date
 from .ui.backup_service import BackupService
@@ -32,6 +33,7 @@ from .ui.settings_dialog import SettingsDialog
 from .ui.style import Style, style_sheet
 from .ui.tags_ui import Tags
 from .ui.tasks import Task
+from .ui.viewer import reveal_in_file_manager
 
 APP_NAME = "Home Photo Manager"
 MAC = sys.platform == "darwin"
@@ -312,6 +314,7 @@ class MainWindow(QMainWindow):
 
         help_m = mb.addMenu(tr("Help"))
         action(help_m, tr("Keyboard shortcuts"), self.show_shortcuts, "Ctrl+/")
+        action(help_m, tr("Crash reports…"), self.show_crash_reports)
         action(help_m, tr("Check for updates…"), lambda: self.check_updates(manual=True),
                role=QAction.MenuRole.ApplicationSpecificRole)
         action(help_m, tr("About {app}", app=APP_NAME), self.show_about, role=QAction.MenuRole.AboutRole)
@@ -339,6 +342,7 @@ class MainWindow(QMainWindow):
 
     def _show_page(self, i: int):
         self.pages.setCurrentIndex(i)
+        crashlog.note(f"page: {type(self.pages.currentWidget()).__name__}")
         page = self.pages.currentWidget()
         if page in (self.duplicates, self.discard):
             page.suggest_folder(self.library.root)
@@ -385,6 +389,27 @@ class MainWindow(QMainWindow):
         lay.addWidget(buttons)
         dlg.exec()
         dlg.deleteLater()
+
+    def show_crash_reports(self):
+        log = crashlog.current()
+        folder = next((f for f in ((log.folder, log.fallback) if log else ()) if os.path.isdir(f) and os.listdir(f)), "")
+        if folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        else:
+            QMessageBox.information(self, tr("Crash reports"), tr("There are no reports: the app has had no problems."))
+
+    def tell_crash(self, path: str):
+        """The last time the app didn't close normally: there is a report to send."""
+        box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, tr("The last time the app closed unexpectedly"), parent=self)
+        box.setInformativeText(tr(
+            "A report was saved in:\n{path}\n\nTo help fix the problem, send that file to whoever gave you the app. "
+            "It has the technical details and the last operations, without names of photos, folders or people. "
+            "Nothing is sent by itself.", path=path))
+        show = box.addButton(tr("Show in folder"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr("Close"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is show:
+            reveal_in_file_manager(path if os.path.exists(path) else crashlog.current().folder)
 
     def show_settings(self, section: int = SettingsDialog.GENERAL):
         dlg = SettingsDialog(self.settings, self.backups, section, self)
@@ -739,6 +764,29 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def start_crash_log(app: QApplication) -> list[str]:
+    """Returns the reports of the crashes of the last times (almost always none)."""
+    log = crashlog.CrashLog(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), __version__)
+    log.set_library(QSettings().value("library_root", ""))
+    try:
+        crashes = log.collect()
+        crashlog.install(log)
+    except OSError:  # app data not writable: the app works all the same
+        return []
+
+    def qt_message(kind, _context, text):
+        if kind in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+            log.note(f"Qt: {text}")
+        if sys.stderr is not None:
+            print(text, file=sys.stderr)
+
+    qInstallMessageHandler(qt_message)
+    app.commitDataRequest.connect(lambda _manager: log.note(crashlog.SHUTDOWN), Qt.ConnectionType.DirectConnection)
+    QTimer(app, interval=3000, timeout=log.alive).start()
+    log.watch(threading.get_ident())
+    return crashes
+
+
 def main() -> int:
     from .core import selfupdate
     # the FFmpeg logs (video thumbnails) are of no use to the user
@@ -755,6 +803,7 @@ def main() -> int:
     if os.path.exists(icon):
         app.setWindowIcon(QIcon(icon))
     apply_language(initial_language(QSettings()))
+    crashes = start_crash_log(app)
     windows = []
 
     def open_window() -> MainWindow:
@@ -773,7 +822,10 @@ def main() -> int:
         app.setQuitOnLastWindowClosed(True)
 
     open_window()
+    if crashes:
+        QTimer.singleShot(1000, lambda: windows[-1].tell_crash(crashes[-1]))
     QTimer.singleShot(5000, selfupdate.cleanup)  # by then the replaced version has closed
     code = app.exec()
     selfupdate.apply_pending()
+    crashlog.current().end()
     return code

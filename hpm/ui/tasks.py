@@ -5,8 +5,11 @@ import threading
 import traceback
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QEventLoop, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtWidgets import QProgressDialog
 
+from ..i18n import tr
+from ..core import crashlog
 from ..core.eta import Eta
 
 
@@ -84,6 +87,7 @@ class Task(QObject):
                     task._done.set()
 
         self._started = True
+        crashlog.note(f"task: {getattr(self._fn, '__qualname__', '?')}")
         if detached:
             threading.Thread(target=lambda: _Runner.run(None), daemon=True).start()
             return self
@@ -101,9 +105,52 @@ class Task(QObject):
                 self.cancelled_sig.emit()
             else:
                 traceback.print_exc()
+                if not isinstance(e, OSError):  # files and network: not a fault of the code
+                    crashlog.error(e, "a task")
                 self.failed.emit(str(e) or e.__class__.__name__)
             return
         if self.is_cancelled() and not self.always_finish:
             self.cancelled_sig.emit()
         else:
             self.finished.emit(result)
+
+
+def run_with_progress(parent, text: str, total: int, fn: Callable[[Task], Any]) -> Any:
+    """Runs `fn(task)` in a thread and returns its result, partial if the user cancels. Meanwhile the window
+    is blocked but goes on being drawn; if the work isn't over at once, the progress is shown."""
+    loop, error = QEventLoop(), []
+
+    def work(task):
+        try:
+            return fn(task)
+        except Exception as e:
+            error.append(e)
+            raise
+
+    task = Task(work)
+    task.always_finish = True
+    task.finished.connect(lambda _: loop.quit())
+    task.failed.connect(lambda _: loop.quit())
+    task.start()
+    QTimer.singleShot(400, loop.quit)
+    loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+    if task.running():
+        dlg = QProgressDialog(text, tr("Cancel"), 0, max(1, total), parent)
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(380)
+        dlg.setValue(0)
+        task.progress.connect(lambda _phase, done, total: dlg.setValue(done))
+        dlg.canceled.connect(task.cancel)
+        dlg.canceled.connect(dlg.show)  # until the file in progress is done
+        while task.running():
+            QTimer.singleShot(200, loop.quit)  # the end may have come before the loop started
+            loop.exec()
+        dlg.canceled.disconnect()
+        dlg.close()
+        dlg.deleteLater()
+    if error:
+        raise error[0]
+    return task.result

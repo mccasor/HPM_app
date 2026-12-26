@@ -11,9 +11,9 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from ..i18n import tr
-from .fsutil import inside
 from .media import ext_of, is_image, iter_media, load_oriented, media_date
 from .organizer import Cancelled, MediaItem, Progress
+from .private import excluded
 
 # Below this value of `sharpness` a photo is blurry. Tuned on 200 real photos: none of them is below the highest
 # value; blurring them on purpose, 96% go below the middle one, and 63% if they are shaken.
@@ -110,7 +110,7 @@ def find(root: str, recursive: bool = True, blurry: bool = True, screenshots: bo
         raise ValueError(tr("The source folder doesn't exist"))
     cache = cache if cache is not None else {}
     exclude = tuple(exclude)
-    paths = [p for p in iter_media(root, recursive) if is_image(p) and not any(inside(p, x) for x in exclude)]
+    paths = [p for p in iter_media(root, recursive) if is_image(p) and not excluded(p, root, exclude)]
 
     def check(path: str):
         """(path, size, is it a screenshot, sharpness)"""

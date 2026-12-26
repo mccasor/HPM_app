@@ -648,6 +648,11 @@ class FaceStore:
         return [k for k in keys if inside(k, root) and not os.path.exists(k)
                 and not any(inside(k, d) for d in unreadable)]
 
+    def scanned_among(self, paths) -> list[str]:
+        with self._lock:
+            return [p for p in paths if self._db.execute("SELECT 1 FROM scanned WHERE key = ?",
+                                                         (self.key(p),)).fetchone()]
+
     def count_faces(self, paths) -> tuple[int, int]:
         """(faces in the given photos, how many have a name)."""
         total = named = 0

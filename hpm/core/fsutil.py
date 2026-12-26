@@ -12,6 +12,7 @@ import unicodedata
 from typing import Callable, Iterable
 
 from ..i18n import tr
+from . import crashlog
 
 # APFS and NTFS usually ignore case and Unicode forms (NFC/NFD)
 _CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
@@ -216,19 +217,38 @@ def transfer(src: str, dst: str, copy: bool):
 def _send2trash(path: str):
     from send2trash import send2trash
 
-    send2trash(path)
+    if sys.platform != "win32":
+        send2trash(path)
+        return
+    # the shell runs the extensions of other programs (cloud drives, antivirus…), which need COM: Qt
+    # prepares it only in the main thread
+    import ctypes
+    ole = ctypes.windll.ole32
+    ready = ole.CoInitializeEx(None, 2) >= 0  # COINIT_APARTMENTTHREADED
+    try:
+        send2trash(path)
+    finally:
+        if ready:
+            ole.CoUninitialize()
 
 
 def trash(path: str):
     """Moves a file to the system trash (recoverable). Raises an exception if it fails."""
+    crashlog.note(f"to the trash: {os.path.splitext(path)[1].lower()}")
     _send2trash(path)
 
 
-def move_to_trash(paths: Iterable[str]) -> tuple[list[str], list[tuple[str, str]]]:
+def move_to_trash(paths: Iterable[str], progress: Callable[[int, int], None] | None = None,
+                  cancelled: Callable[[], bool] | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Moves the files to the trash. Returns (moved, [(file, error)])."""
+    paths = list(paths)
     done: list[str] = []
     failed: list[tuple[str, str]] = []
-    for p in paths:
+    for i, p in enumerate(paths):
+        if cancelled and cancelled():
+            break
+        if progress:
+            progress(i, len(paths))
         if not os.path.exists(p):
             failed.append((p, tr("file not found")))
             continue

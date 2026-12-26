@@ -2,7 +2,8 @@
 
 The folder itself is the marker: everything under `<library>/private` is private. Where each file came
 from is noted in `private/.hpm-origini.json` (paths relative to the library), so “Remove from private”
-puts it back in place even if the library was moved or the app data deleted.
+puts it back in place even if the library was moved or the app data deleted. The same file tells the private
+folders apart when a folder above that library is opened: their photos stay hidden there too.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import stat
 import sys
 
 from ..i18n import tr
-from .fsutil import free_name, inside, transfer
+from .fsutil import compare_key, free_name, inside, transfer
 
 PRIVATE_DIR = "private"
 ORIGINS_FILE = ".hpm-origini.json"  # existing libraries have it: the name must not change
@@ -22,8 +23,31 @@ def private_dir(root: str) -> str:
     return os.path.join(os.path.abspath(root), PRIVATE_DIR)
 
 
+def nested_library(path: str, top: str) -> str | None:
+    """Folder below `top` (or `top` itself) that has the private folder made by HPM where `path` is."""
+    if PRIVATE_DIR not in path.casefold() or not inside(path, top):  # almost always: no disk access
+        return None
+    cur = os.path.abspath(top)
+    for part in os.path.relpath(os.path.abspath(path), cur).split(os.sep):
+        below = os.path.join(cur, part)
+        if compare_key(part) == compare_key(PRIVATE_DIR) and os.path.exists(os.path.join(below, ORIGINS_FILE)):
+            return cur
+        cur = below
+    return None
+
+
+def private_library(path: str, root: str) -> str | None:
+    """Library a private photo belongs to: `root`, or one inside it; None if the photo isn't private."""
+    return os.path.abspath(root) if inside(path, private_dir(root)) else nested_library(path, root)
+
+
 def is_private(path: str, root: str) -> bool:
-    return inside(path, private_dir(root))
+    return private_library(path, root) is not None
+
+
+def excluded(path: str, folder: str, exclude) -> bool:
+    """For the tools that work on the photos of `folder`: private ones, also of the libraries inside it."""
+    return any(inside(path, x) for x in exclude) or nested_library(path, folder) is not None
 
 
 def _origins_path(root: str) -> str:
@@ -41,7 +65,7 @@ def load_origins(root: str) -> dict[str, str]:
 
 def _save_origins(root: str, origins: dict[str, str]):
     path = _origins_path(root)
-    if not origins:
+    if not origins and set(os.listdir(private_dir(root))) <= {ORIGINS_FILE}:
         if os.path.exists(path):
             os.remove(path)
         return
@@ -101,11 +125,23 @@ def make_private(root: str, paths) -> Moves:
 
 def make_public(root: str, paths) -> Moves:
     """Puts the private files back where they were (or in the main folder if unknown)."""
+    libraries: dict[str, list[str]] = {}
+    for p in paths:
+        library = private_library(p, root)
+        if library:
+            libraries.setdefault(library, []).append(p)
+    done, failed = [], []
+    for library, files in libraries.items():
+        d, f = _make_public(library, files)
+        done += d
+        failed += f
+    return done, failed
+
+
+def _make_public(root: str, paths) -> Moves:
     origins = load_origins(root)
     done, failed = [], []
     for p in paths:
-        if not is_private(p, root):
-            continue
         if not os.path.isfile(p):
             failed.append((p, tr("file not found")))
             continue

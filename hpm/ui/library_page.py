@@ -12,13 +12,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..i18n import tr, trn
-from ..core.fsutil import inside, move_to_trash
-from ..core import thumbs
+from ..core.fsutil import compare_key, inside, move_to_trash
+from ..core import crashlog, thumbs
 from ..core.library import DateCache, Entry, changes_since, group_by_month, scan_library
 from ..core.media import month_name
 from ..core.search import SearchIndex, parse
 from ..core.tags import FAVORITE, tag_label, typed_name
-from ..core.private import is_private, make_private, make_public, private_dir
+from ..core.private import PRIVATE_DIR, is_private, make_private, make_public, private_library
 from .export_dialog import Exporter
 from .grid import FolderItem, MediaGrid
 from .icons import (album_icon, heart_icon, large_photo_icon, people_icon, search_icon, small_photo_icon,
@@ -27,7 +27,7 @@ from .map_view import MapView
 from .tiles import Tiles
 from .search_bar import SearchField
 from .tags_ui import FlowLayout, TagDialog, Tags
-from .tasks import Task
+from .tasks import Task, run_with_progress
 from .thumbnails import ThumbnailProvider
 from .viewer import Viewer, file_events, open_with_default_app, reveal_in_file_manager
 from .widgets import ElidedLabel, photo_count, run_modal, segmented
@@ -70,7 +70,6 @@ class FolderIndex:
 
     def __init__(self, root: str, entries: list[Entry]):
         self.root = os.path.normpath(root)
-        self.private = os.path.normpath(private_dir(root))
         self.count: dict[str, int] = {}
         self.cover: dict[str, Entry] = {}
         self.children: dict[str, set[str]] = {}
@@ -78,7 +77,8 @@ class FolderIndex:
         for e in entries:  # already sorted, most recent first
             folder = os.path.normpath(e.folder)
             self.files.setdefault(folder, []).append(e)
-            hidden = is_private(e.path, self.root)
+            library = private_library(e.path, self.root)  # its private folder is only visible closed
+            private = compare_key(os.path.join(library, PRIVATE_DIR)) if library else None
             cur = folder
             while True:
                 self.count[cur] = self.count.get(cur, 0) + 1
@@ -87,12 +87,20 @@ class FolderIndex:
                     self.cover[cur] = e
                 if cur == self.root or len(cur) <= len(self.root):
                     break
-                if hidden and cur == self.private:  # “private” is only visible as a folder, closed
-                    self.children.setdefault(self.root, set()).add(cur)
+                if private and compare_key(cur) == private:
+                    self._reach(cur)
                     break
                 parent = os.path.dirname(cur)
                 self.children.setdefault(parent, set()).add(cur)
                 cur = parent
+
+    def _reach(self, folder: str):
+        """The folders above are there even if they have only private photos, which they don't count."""
+        while folder != self.root and len(folder) > len(self.root):
+            parent = os.path.dirname(folder)
+            self.children.setdefault(parent, set()).add(folder)
+            self.count.setdefault(folder, 0)
+            folder = parent
 
     def items_in(self, folder: str) -> list:
         folder = os.path.normpath(folder)
@@ -622,13 +630,18 @@ class LibraryPage(QWidget):
         box.exec()
         if box.clickedButton() is not ok:
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        root = self.root
+        crashlog.note(f"delete {n} items")
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
-            done, failed = move_to_trash([e.path for e in entries])
+            done, failed = run_with_progress(
+                self.window(), tr("Moving to the trash…"), n, lambda task: move_to_trash(
+                    [e.path for e in entries], lambda d, t: task.report("", d, t), task.is_cancelled))
         finally:
             QApplication.restoreOverrideCursor()
+        crashlog.note(f"deleted {len(done)} items, {len(failed)} errors")
         if done:
-            self.dates.update_seen(self.root, removed=done)  # removed by HPM: they are not “missing”
+            self.dates.update_seen(root, removed=done)  # removed by HPM: they are not “missing”
             self._remove_entries(done)
             self.tags.forget(done)
             self.deleted.emit(done)
@@ -816,7 +829,11 @@ class LibraryPage(QWidget):
             if not os.path.isdir(root):  # drive disconnected while reading: the list isn't complete
                 raise OSError(tr("folder not reachable"))
             seen = self.dates.last_seen(root)
-            public = [e.path for e in entries if not is_private(e.path, root)]
+            private = {e.path for e in entries if is_private(e.path, root)}
+            public = [e.path for e in entries if e.path not in private]
+            if seen is not None and private:  # seen by the versions that showed them: they are not missing
+                self.dates.update_seen(root, removed=private)
+                seen = self.dates.last_seen(root)
             changes = (public, []) if seen is None else changes_since(
                 seen, public, [e.filename for e in errors if e.filename])
             # tags of photos moved or renamed outside the app
@@ -824,6 +841,7 @@ class LibraryPage(QWidget):
             gone = []
             if self.faces is not None and entries:  # empty library: maybe the drive isn't mounted
                 self.faces.store.relink(public)
+                self.faces.store.forget(self.faces.store.scanned_among(private))  # analyzed by those versions
                 gone = self.faces.store.missing_photos(root, [e.filename for e in errors if e.filename])
             thumbs.prune(self.provider.cache_dir)  # the thumbnail cache doesn't grow forever
             return entries, relinked, len(errors), changes, seen is None, gone
@@ -867,6 +885,8 @@ class LibraryPage(QWidget):
         self.root = root
         self.unreachable = ""
         self.settings.setValue("library_root", root)
+        if crashlog.current():
+            crashlog.current().set_library(root)
         if self.index is None:  # at startup the subfolder is opened again too
             saved = str(self.settings.value("library_folder", "") or "")
             if saved and inside(saved, root):
@@ -1470,7 +1490,9 @@ class LibraryPage(QWidget):
             i = entries.index(it)
         except ValueError:
             return
+        crashlog.note("viewer open")
         run_modal(Viewer(entries, i, self.provider, self.window(), tags=self.tags))
+        crashlog.note("viewer closed")
 
     def _context_menu(self, grid: MediaGrid, pos):
         idx = grid.indexAt(pos)

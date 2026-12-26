@@ -90,14 +90,41 @@ def run(report_path: str, samples: list[str]) -> int:
                 return "frame extracted"
             check(f"video thumbnail {s}", video)
 
+    def crash():  # a real one, in another process
+        import os
+        import subprocess
+        import tempfile
+        from .core.crashlog import CrashLog
+        folder = tempfile.mkdtemp()
+        command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, sys.argv[0]]
+        subprocess.run([*command, f"--crash={folder}"], timeout=60)
+        report, = CrashLog(folder, "test").collect()
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+        if "about to crash" not in text or "in crash_now" not in text:
+            raise RuntimeError(text)
+        return next(x for x in text.splitlines() if x.startswith("CRASH")) + f" ({os.path.basename(report)})"
+    check("crash log", crash)
+
     lines.append("ALL OK" if ok else "FAILED")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return 0 if ok else 1
 
 
+def crash_now(folder: str):
+    import faulthandler
+    from . import __version__
+    from .core import crashlog
+    crashlog.install(crashlog.CrashLog(folder, __version__))
+    crashlog.note("about to crash")
+    faulthandler._read_null()
+
+
 def maybe_run() -> int | None:
     for a in sys.argv[1:]:
+        if a.startswith("--crash="):
+            crash_now(a.split("=", 1)[1])
         if a.startswith("--selftest="):
             rest = [x for x in sys.argv[1:] if not x.startswith("--")]
             return run(a.split("=", 1)[1], rest)

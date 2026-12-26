@@ -855,4 +855,15 @@ TEXTS = {
     "the import of the photos": "l'importazione delle foto",
     "the search for photos to discard": "la ricerca delle foto da scartare",
     "{name} connected: import the photos": "{name} collegata: importa le foto",
+    "Moving to the trash…": "Sposto nel Cestino…",
+    "Crash reports…": "Rapporti dei crash…",
+    "Crash reports": "Rapporti dei crash",
+    "There are no reports: the app has had no problems.": "Non ci sono rapporti: l'app non ha avuto problemi.",
+    "The last time the app closed unexpectedly": "L'ultima volta l'app si è chiusa all'improvviso",
+    "A report was saved in:\n{path}\n\nTo help fix the problem, send that file to whoever gave you the app. "
+    "It has the technical details and the last operations, without names of photos, folders or people. "
+    "Nothing is sent by itself.":
+        "Un rapporto è stato salvato in:\n{path}\n\nPer aiutare a risolvere il problema, invia quel file a chi ti ha "
+        "dato l'app. Contiene i dettagli tecnici e le ultime operazioni, senza nomi di foto, cartelle o persone. "
+        "Niente viene inviato da solo.",
 }

@@ -61,6 +61,7 @@ class FaceService(QObject):
         if name:
             settings.setValue("faces/similarity", name)
         self.store = fc.FaceStore(os.path.join(data_dir, "faces.sqlite"), os.path.join(data_dir, "faces"))
+        self.closed = False
         self.analysis: Task | None = None  # one analysis at a time, whoever started it
         self._undo: UndoStep | None = None
         self._in_action = False
@@ -286,6 +287,7 @@ class FaceService(QObject):
             self.busy_changed.emit(False)
 
     def close(self):
+        self.closed = True
         self.store.close()
 
 
@@ -915,6 +917,8 @@ class PeoplePage(QWidget):
 
     def refresh(self):
         self._refresh_timer.stop()
+        if self.service.closed:  # the window is closing: a change arrived at the last moment
+            return
         store = self.service.store
         scanned, total, unknown = store.stats()
         persons = store.persons()

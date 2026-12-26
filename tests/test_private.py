@@ -1,6 +1,7 @@
 import os
 
 from hpm.core import organizer
+from hpm.core.library import Entry
 from hpm.core.private import (ORIGINS_FILE, is_private, load_origins, make_private, make_public,
                               private_dir)
 
@@ -76,3 +77,34 @@ def test_organizer_skips_excluded_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(organizer, "media_date", lambda p: __import__("datetime").datetime(2024, 1, 1))
     items = organizer.scan(root, True, False, None, None, None, "", (private_dir(root),))
     assert [os.path.basename(i.path) for i in items] == ["a.jpg"]
+
+
+def test_private_of_a_library_inside_the_open_folder(tmp_path):
+    """The library was tmp/2024; now the folder above is opened."""
+    from datetime import datetime
+    from hpm.core import discard
+    top, lib = str(tmp_path), str(tmp_path / "2024")
+    secret = _touch(os.path.join(lib, "March", "s.jpg"))
+    (_, hidden), = make_private(lib, [secret])[0]
+    plain = _touch(os.path.join(top, "x", "private", "p.jpg"))  # a folder of the user with that name
+    assert is_private(hidden, top) and not is_private(plain, top)
+    assert [i.path for i in organizer.scan(top, True, False, None, None, None, "")] == [plain]
+    assert discard.find(top).checked == 1
+
+    from hpm.ui.library_page import FolderIndex
+    index = FolderIndex(top, [Entry(p, datetime(2024, 1, 1), 0) for p in (hidden, plain)])
+    folder, = [f for f in index.items_in(top) if f.name == "2024"]  # still reachable, without counting it
+    assert (folder.count, folder.cover) == (0, None)
+    closed, = index.items_in(lib)
+    assert closed.private and closed.count == 1
+
+    done, failed = make_public(top, [hidden])  # back where it was, not in the folder above
+    assert done == [(hidden, secret)] and not failed and not os.path.exists(private_dir(lib))
+
+
+def test_the_marker_stays_while_there_are_private_files(tmp_path):
+    lib = str(tmp_path / "2024")
+    (_, hidden), = make_private(lib, [_touch(os.path.join(lib, "a.jpg"))])[0]
+    by_hand = _touch(os.path.join(private_dir(lib), "b.jpg"))
+    make_public(lib, [hidden])
+    assert is_private(by_hand, str(tmp_path))

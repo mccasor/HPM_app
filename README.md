@@ -33,7 +33,7 @@ A desktop app to organize and browse your photos locally, in the style of Google
 - To **tag**, select one or more photos and press `T`, or right-click. It works from the viewer too. The field completes itself with the existing tags. Tags are saved in the app data and follow the files when HPM moves, copies or renames them. If you move files by hand, they are found again the next time the library is opened.
 - **Albums**: collections of photos with a name and an order. The files stay where they are, and the albums follow them when they are moved, like tags. Select some photos and choose *Album…*; inside an album, drag them to change the order. *Export album…* creates a new folder or a `.zip` file, numbering the files to keep the order.
 - **Export…** creates copies of the selected photos in a folder, without touching the originals: in the same format or in JPEG, PNG, WebP, TIFF or HEIC, at the original size or smaller, with or without the GPS position. The shooting date is kept and nothing is overwritten. Videos and animated images are copied as they are: if a video contains the position, it stays.
-- **Private photos**: *Move to private* puts them in the library's `private` folder. They no longer appear in the general views or in People: you only see them by opening that folder in *Folders*.
+- **Private photos**: *Move to private* puts them in the library's `private` folder. They no longer appear in the general views or in People: you only see them by opening that folder in *Folders*. They stay hidden also when you open a folder above the library.
 - The full-screen viewer has arrows, wheel zoom, dragging, `F` for full screen and video playback. Tags are on the right of the photo, in a panel that opens and closes from the tab showing how many there are. There is also "Show in folder".
 - At startup the last folder used is opened again, including the subfolder in *Folders*, and HPM reports the files that are **new or missing** since the last opening, with the list (private photos are not included). If the folder is on a disconnected drive, connect it and press *Refresh*: tags and faces are kept. *Analyze the new ones* looks for faces only in the added photos.
 - **Search** (Ctrl/⌘+F) by name, folder, date, tag and person together, e.g. `Anna August 2023 sea`: with more words, all of them must be found. Dates can be written as `2023`, `August`, `August 2023`, `12 August`, `12/08/2023`; capital letters and accents don't matter. The existing tags and people are suggested while typing. *Esc* goes back to the view of before. Private photos are not found.
@@ -72,6 +72,12 @@ A desktop app to organize and browse your photos locally, in the style of Google
 **Language**
 - The app asks for the language, English or Italian, the first time it starts. You can change it at any time from *File → Language* or from the settings: the window is reopened in the new language, with the same library, tags and settings.
 - A simple illustrated guide is available in Italian: [`docs/Guida semplice HPM.pdf`](docs/Guida%20semplice%20HPM.pdf).
+
+## Crash reports
+
+If the app closes unexpectedly, the next time it opens it says so and saves a report in the `crash_log` folder of the library (in the app data if the library can't be reached). *Help → Crash reports…* opens that folder. Errors that don't close the app are saved there too (`error-….txt`), and only the last 20 reports are kept.
+
+A report has the version, the system, the last operations and the point of the code: no names of photos, folders, tags or people. Nothing is sent: you choose whether to send the file.
 
 ## Development
 
